@@ -4,6 +4,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import wave
@@ -142,7 +143,6 @@ class PruebasReproductor(Base):
         self.assertTrue(r.reproducir("a.wav"))
         self.assertEqual(self.textos(self.log_rep), ["a.wav"])
         os.environ["FAKE_PLAYER_SEG"] = "5"
-        import threading
         res = []
         t = threading.Thread(target=lambda: res.append(r.reproducir("b.wav")))
         t.start()
@@ -150,6 +150,21 @@ class PruebasReproductor(Base):
         r.parar()
         t.join(5)
         self.assertEqual(res, [False])
+
+    def test_winsound_se_puede_interrumpir_sin_bloquear(self):
+        ruta = self.raiz / "sonido.wav"
+        wav(ruta, [(5, 12000)])
+        winsound = mock.Mock(SND_FILENAME=1, SND_ASYNC=2, SND_PURGE=4)
+        with mock.patch.dict(sys.modules, {"winsound": winsound}):
+            r = Reproductor(["winsound"])
+            resultado = []
+            t = threading.Thread(target=lambda: resultado.append(r.reproducir(ruta)))
+            t.start()
+            time.sleep(0.05)
+            r.parar()
+            t.join(1)
+        self.assertEqual(resultado, [False])
+        self.assertEqual(winsound.PlaySound.call_args_list[-1].args, (None, winsound.SND_PURGE))
 
     @unittest.skipIf(sys.platform.startswith("win"), "solo Linux")
     def test_sin_reproductor(self):

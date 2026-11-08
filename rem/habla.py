@@ -195,6 +195,7 @@ class Reproductor:
     def __init__(self, comando=None):
         self.comando = comando if comando is not None else self._detectar()
         self.proc, self._lock = None, threading.Lock()
+        self._win_stop = threading.Event()
 
     @staticmethod
     def _detectar():
@@ -220,8 +221,15 @@ class Reproductor:
         if self.comando == ["winsound"]:
             try:
                 import winsound
-                winsound.PlaySound(str(ruta), winsound.SND_FILENAME)
-                return True
+                with wave.open(str(ruta), "rb") as audio:
+                    duracion = audio.getnframes() / max(audio.getframerate(), 1)
+                self._win_stop.clear()
+                winsound.PlaySound(str(ruta), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                parado = self._win_stop.wait(duracion)
+                winsound.PlaySound(None, winsound.SND_PURGE)
+                return not parado
+            except (OSError, EOFError, wave.Error):
+                return False
             except (ImportError, RuntimeError):
                 return False
         with self._lock:
@@ -235,6 +243,7 @@ class Reproductor:
 
     def parar(self):
         if self.comando == ["winsound"]:
+            self._win_stop.set()
             try:
                 import winsound
                 winsound.PlaySound(None, winsound.SND_PURGE)

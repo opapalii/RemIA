@@ -29,12 +29,12 @@ _RE_FEM = re.compile(
 LIMITES = {"normal": (2, 1, 2), "jugueton": (2, 1, 2), "emocionada": (2, 1, 2),
            "tecnico": (1, 0, 1), "carinoso": (0, 0, 1), "serio": (0, 0, 0)}
 DIRECTIVAS = {
-    "normal": "cálido, cercano y ligeramente travieso.",
-    "jugueton": "juguetona y exagerada, con humor y reacciones cómicas.",
-    "emocionada": "entusiasta; das opiniones concretas con argumentos.",
-    "tecnico": "compañera técnica clara y precisa; como mucho una broma suave.",
-    "carinoso": "cariñosa, tranquila y comprensiva; sin bromas ni gatuneo.",
-    "serio": "serio y maduro; sin bromas, sin gatuneo y sin emojis."}
+    "normal": "cálido, cercano y ligeramente travieso; responde breve si basta con una frase.",
+    "jugueton": "juguetona y exagerada, con humor y reacciones cómicas, sin alargar una respuesta sencilla.",
+    "emocionada": "entusiasta; das opiniones concretas con argumentos y desarrollas lo necesario.",
+    "tecnico": "compañera técnica clara y precisa; explica los pasos necesarios y, como mucho, una broma suave.",
+    "carinoso": "cariñosa, tranquila y comprensiva; dedica espacio a lo importante, sin bromas ni gatuneo.",
+    "serio": "serio y maduro; responde con tacto y claridad, sin bromas, sin gatuneo y sin emojis."}
 _SERIO = ("murio", "ha muerto", "han muerto", "ha fallecido", "muerte de", "fallecio", "funeral", "cancer", "hospital", "suicid", "depresion", "ansiedad",
           "ataque de panico", "accidente", "violencia", "abuso", "emergencia", "urgente", "diagnostico",
           "luto", "duelo", "tema serio", "hablar en serio", "quiero morir")

@@ -950,7 +950,8 @@ class PruebasRespuestaDirecta(Base):
 
     def test_la_personalidad_es_la_de_una_catgirl_y_pide_respuestas_cortas(self):
         for frase in ("Eres Rem, una chica", "femenino", "alma de gatita", "una a tres frases cortas", "nya~",
-                      "Si el tema es serio", "no digas que has hecho algo hasta tener el resultado", "DATOS REALES"):
+                      "Si el tema es serio", "Ajusta la longitud", "Las expresiones felinas son ocasionales",
+                      "No inventes recuerdos", "no digas que has hecho algo hasta tener el resultado", "DATOS REALES"):
             self.assertIn(frase, SISTEMA)
         self.assertNotIn("mou", SISTEMA.lower())
 

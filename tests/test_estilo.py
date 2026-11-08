@@ -1,6 +1,6 @@
 import unittest
 
-from rem.estilo import (Gobernador, Segmentador, detectar_tono, feminizar, limpiar_para_voz,
+from rem.estilo import (DIRECTIVAS, Gobernador, Segmentador, detectar_tono, feminizar, limpiar_para_voz,
                         trocear_para_voz)
 
 
@@ -31,6 +31,12 @@ class PruebasTono(unittest.TestCase):
         t, n = detectar_tono("vale", t, n)
         self.assertEqual((t, n), ("serio", 2))
         self.assertEqual(detectar_tono("jaja cuéntame un chiste", t, n)[0], "jugueton")
+
+    def test_directivas_ajustan_longitud_al_tono(self):
+        self.assertIn("breve", DIRECTIVAS["normal"])
+        self.assertIn("desarrollas lo necesario", DIRECTIVAS["emocionada"])
+        self.assertIn("explica los pasos necesarios", DIRECTIVAS["tecnico"])
+        self.assertIn("dedica espacio a lo importante", DIRECTIVAS["carinoso"])
 
 
 class PruebasGobernador(unittest.TestCase):
