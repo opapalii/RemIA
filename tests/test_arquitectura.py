@@ -1,7 +1,21 @@
 import unittest
 
-from rem.arquitectura import EventBus, Evento, MemoryService, OllamaProvider
+from rem.arquitectura import (
+    EventBus,
+    Evento,
+    LLMCancelled,
+    LLMCompletionMetrics,
+    LLMError,
+    LLMFinishedEvent,
+    LLMProvider,
+    LLMTextEvent,
+    LLMToolCallsEvent,
+    LLMToolsUnsupported,
+    MemoryService,
+    OllamaProvider,
+)
 from rem.memoria import SQLiteMemoryService
+from rem.ollama import Cancelado, OllamaError, SinHerramientas
 from rem.secretos import obtener
 
 
@@ -15,7 +29,40 @@ class PruebasArquitectura(unittest.TestCase):
 
     def test_adaptador_ollama_conserva_el_cliente(self):
         cliente = object()
-        self.assertIs(OllamaProvider(cliente).cliente, cliente)
+        proveedor = OllamaProvider(cliente)
+        self.assertIs(proveedor.cliente, cliente)
+        self.assertIsInstance(proveedor, LLMProvider)
+
+    def test_adaptador_ollama_traduce_eventos_y_metricas(self):
+        cliente = _ClienteFalso([
+            ("texto", "Hola"),
+            ("llamadas", [{"function": {"name": "hora_actual"}}]),
+            ("fin", {"eval_count": 20, "eval_duration": 500_000_000, "done": True}),
+        ])
+
+        eventos = list(OllamaProvider(cliente).chat("modelo", []))
+
+        self.assertEqual(eventos[:2], [
+            LLMTextEvent("Hola"),
+            LLMToolCallsEvent([{"function": {"name": "hora_actual"}}]),
+        ])
+        self.assertEqual(eventos[2], LLMFinishedEvent(LLMCompletionMetrics(
+            tokens=20,
+            duracion_s=0.5,
+            crudas={"eval_count": 20, "eval_duration": 500_000_000, "done": True},
+        )))
+
+    def test_adaptador_ollama_traduce_errores_comunes(self):
+        casos = (
+            (OllamaError("fallo"), LLMError),
+            (Cancelado(), LLMCancelled),
+            (SinHerramientas("sin tools"), LLMToolsUnsupported),
+        )
+        for error, esperado in casos:
+            with self.subTest(esperado=esperado):
+                with self.assertRaises(esperado) as capturado:
+                    list(OllamaProvider(_ClienteFalso(error)).chat("modelo", []))
+                self.assertIs(capturado.exception.__cause__, error)
 
     def test_secreto_conserva_compatibilidad_si_no_hay_entorno(self):
         self.assertEqual(obtener("REMIA_VARIABLE_INEXISTENTE", "config"), "config")
@@ -26,6 +73,16 @@ class PruebasArquitectura(unittest.TestCase):
             self.assertIsInstance(servicio, MemoryService)
         finally:
             servicio.close()
+
+
+class _ClienteFalso:
+    def __init__(self, eventos):
+        self.eventos = eventos
+
+    def chat(self, *args, **kwargs):
+        if isinstance(self.eventos, Exception):
+            raise self.eventos
+        yield from self.eventos
 
 
 if __name__ == "__main__":

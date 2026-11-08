@@ -4,16 +4,56 @@ Son interfaces opt-in: el flujo actual sigue usando directamente ``Cliente``,
 ``Voz`` y ``Hablante``. Las implementaciones futuras pueden adoptar estos
 contratos de una en una sin romper las APIs existentes.
 """
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, Optional, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, Union
 from typing import Sequence
 from typing import runtime_checkable
 
 
+class LLMError(Exception):
+    """Error normalizado de un proveedor de modelos."""
+
+
+class LLMCancelled(LLMError):
+    """La generación fue cancelada antes de finalizar."""
+
+
+class LLMToolsUnsupported(LLMError):
+    """El modelo o proveedor no admite llamadas a herramientas."""
+
+
+@dataclass(frozen=True)
+class LLMTextEvent:
+    texto: str
+
+
+@dataclass(frozen=True)
+class LLMToolCallsEvent:
+    llamadas: list
+
+
+@dataclass(frozen=True)
+class LLMCompletionMetrics:
+    """Métricas comunes; ``crudas`` conserva los datos del proveedor."""
+
+    tokens: int = 0
+    duracion_s: float = 0.0
+    crudas: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LLMFinishedEvent:
+    metricas: LLMCompletionMetrics
+
+
+LLMEvent = Union[LLMTextEvent, LLMToolCallsEvent, LLMFinishedEvent]
+
+
+@runtime_checkable
 class LLMProvider(Protocol):
     def chat(self, modelo: str, mensajes: list, herramientas: Optional[list] = None,
              opciones: Optional[dict] = None, pensar: bool = False,
-             keep_alive: str = "30m", cancelacion: Any = None) -> Iterable[tuple]:
+             keep_alive: str = "30m", cancelacion: Any = None) -> Iterable[LLMEvent]:
         ...
 
 
@@ -74,6 +114,9 @@ class MemoryService(Protocol):
     def eliminar_recuerdo(self, identificador: int) -> bool:
         ...
 
+    def eliminar_todos_recuerdos(self) -> int:
+        ...
+
     def guardar_resumen(
         self, sesion_id: str, resumen: str, *, inicio: str, fin: str,
         mensajes: int = 0, importancia: int = 2,
@@ -115,10 +158,37 @@ class EventBus:
 
 
 class OllamaProvider:
-    """Adaptador deliberadamente fino sobre el cliente Ollama actual."""
+    """Adapta los eventos y errores del cliente Ollama al contrato común."""
 
     def __init__(self, cliente):
         self.cliente = cliente
 
     def chat(self, *args, **kwargs):
-        return self.cliente.chat(*args, **kwargs)
+        from .ollama import Cancelado, OllamaError, SinHerramientas
+
+        try:
+            for tipo, valor in self.cliente.chat(*args, **kwargs):
+                if tipo == "texto":
+                    yield LLMTextEvent(valor)
+                elif tipo == "llamadas":
+                    yield LLMToolCallsEvent(valor)
+                elif tipo == "fin":
+                    yield LLMFinishedEvent(_metricas_ollama(valor))
+                else:
+                    raise LLMError(f"Evento desconocido del proveedor Ollama: {tipo!r}")
+        except Cancelado as error:
+            raise LLMCancelled(str(error)) from error
+        except SinHerramientas as error:
+            raise LLMToolsUnsupported(str(error)) from error
+        except OllamaError as error:
+            raise LLMError(str(error)) from error
+
+
+def _metricas_ollama(datos):
+    """Normaliza métricas de Ollama conservando el payload completo."""
+    datos = dict(datos or {})
+    return LLMCompletionMetrics(
+        tokens=int(datos.get("eval_count") or 0),
+        duracion_s=(datos.get("eval_duration") or 0) / 1e9,
+        crudas=datos,
+    )

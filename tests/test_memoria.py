@@ -50,6 +50,34 @@ class PruebasSQLiteMemoryService(unittest.TestCase):
         finally:
             conexion.close()
 
+    def test_eliminar_todos_recuerdos_es_atomico(self):
+        self.memoria.recordar("uno", "primero")
+        self.memoria.recordar("dos", "segundo")
+        self.assertEqual(self.memoria.eliminar_todos_recuerdos(), 2)
+        self.assertEqual(self.memoria.listar_recuerdos(), [])
+
+    def test_error_en_borrado_total_hace_rollback_completo(self):
+        self.memoria.recordar("conservar", "primero")
+        self.memoria.recordar("bloqueado", "segundo")
+        conexion = self.memoria._conexion
+        conexion.execute(
+            """
+            CREATE TRIGGER bloquear_borrado_total
+            BEFORE DELETE ON memories
+            WHEN OLD.key = 'bloqueado'
+            BEGIN
+                SELECT RAISE(ABORT, 'borrado bloqueado');
+            END
+            """
+        )
+        conexion.commit()
+        with self.assertRaises(MemoriaBaseDatosError):
+            self.memoria.eliminar_todos_recuerdos()
+        self.assertEqual(
+            [recuerdo.clave for recuerdo in self.memoria.listar_recuerdos()],
+            ["bloqueado", "conservar"],
+        )
+
     def test_actualizar_y_buscar_recuerdo(self):
         identificador = self.memoria.guardar_recuerdo(
             "ciudad", "Madrid", categoria="identidad", importancia=4

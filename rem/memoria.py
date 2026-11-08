@@ -400,6 +400,19 @@ class SQLiteMemoryService:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo eliminar el recuerdo: {error}") from error
 
+    def eliminar_todos_recuerdos(self) -> int:
+        conexion = self._conexion_activa()
+        try:
+            conexion.execute("BEGIN")
+            cursor = conexion.execute("DELETE FROM memories")
+            conexion.commit()
+            return cursor.rowcount
+        except sqlite3.Error as error:
+            conexion.rollback()
+            raise MemoriaBaseDatosError(
+                f"No se pudieron eliminar todos los recuerdos: {error}"
+            ) from error
+
     def olvidar(self, clave: str) -> bool:
         clave = self._texto("La clave", clave, _MAX_CLAVE)
         conexion = self._conexion_activa()
