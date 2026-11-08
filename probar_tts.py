@@ -18,6 +18,7 @@ import argparse
 import array
 import gc
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +38,11 @@ FRASES = [
     ("corta_2", "Hola, ya estoy aquí."),   # repetida: ya sin el calentamiento de la primera vez
 ]
 LIMITE_DEMO = 300  # la demo oficial corta el texto en 300 caracteres
+MODELO_ES_ES = "ResembleAI/Chatterbox-Multilingual-es-es"
+MODELO_BASE = "ResembleAI/chatterbox"
+T3_ES_ES = "t3_es_es.safetensors"
+S3GEN_ES_ES = "s3gen_v3.pt"
+TOKENIZADOR = "grapheme_mtl_merged_expanded_v1.json"
 
 
 def ram_mib():
@@ -107,8 +113,27 @@ def lineas_resumen(etiqueta, info, filas):
 
 def cargar_motor(dispositivo, carpeta_codigo):
     sys.path.insert(0, str(Path(carpeta_codigo).expanduser()))
-    from chatterbox.src.chatterbox.tts import ChatterboxTTS  # código de la demo oficial ES-ES
-    return ChatterboxTTS.from_pretrained(dispositivo)
+    from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    base_dir = Path(snapshot_download(
+        repo_id=MODELO_BASE,
+        repo_type="model",
+        revision="main",
+        allow_patterns=["ve.pt", TOKENIZADOR, "conds.pt"],
+    ))
+    for nombre in (T3_ES_ES, S3GEN_ES_ES):
+        origen = hf_hub_download(repo_id=MODELO_ES_ES, filename=nombre, repo_type="model")
+        destino = base_dir / ("s3gen.pt" if nombre == S3GEN_ES_ES else nombre)
+        if not destino.exists():
+            try:
+                os.symlink(origen, destino)
+            except OSError:
+                try:
+                    os.link(origen, destino)
+                except OSError:
+                    shutil.copy2(origen, destino)
+    return ChatterboxMultilingualTTS.from_local(base_dir, dispositivo, t3_model=T3_ES_ES)
 
 
 def generador(motor, referencia):

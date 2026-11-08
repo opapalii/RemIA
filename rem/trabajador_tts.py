@@ -12,12 +12,48 @@ import argparse
 import gc
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
 import wave
+from pathlib import Path
 
 LIMITE_DEMO = 300   # la demo oficial recorta el texto a 300 caracteres
+REPO_ES_ES = "ResembleAI/Chatterbox-Multilingual-es-es"
+T3_ES_ES = "t3_es_es.safetensors"
+S3GEN_ES_ES = "s3gen_v3.pt"
+TOKENIZADOR = "grapheme_mtl_merged_expanded_v1.json"
+
+
+def cargar_modelo_es_es(modulo_tts, dispositivo, hf_hub_download, snapshot_download):
+    """Carga los pesos comunes y los dos pesos específicos de la demo ES-ES."""
+    base_dir = Path(snapshot_download(
+        repo_id="ResembleAI/chatterbox",
+        repo_type="model",
+        revision="main",
+        allow_patterns=["ve.pt", TOKENIZADOR, "conds.pt"],
+        token=os.getenv("HF_TOKEN"),
+    ))
+    for nombre in (T3_ES_ES, S3GEN_ES_ES):
+        origen = Path(hf_hub_download(
+            repo_id=REPO_ES_ES,
+            filename=nombre,
+            repo_type="model",
+            token=os.getenv("HF_TOKEN"),
+        ))
+        destino = base_dir / nombre
+        if not destino.exists():
+            try:
+                os.symlink(origen, destino)
+            except OSError:
+                shutil.copy(origen, destino)
+    return modulo_tts.ChatterboxTTS.from_local(
+        base_dir,
+        dispositivo,
+        t3_filename=T3_ES_ES,
+        s3gen_filename=S3GEN_ES_ES,
+    )
 
 
 def main(argv=None):
@@ -36,8 +72,11 @@ def main(argv=None):
     try:
         import numpy as np
         import torch
+        from huggingface_hub import hf_hub_download, snapshot_download
         sys.path.insert(0, os.path.expanduser(args.codigo))
-        from chatterbox.src.chatterbox.tts import ChatterboxTTS
+        from chatterbox.src.chatterbox import tts as modulo_tts
+        if not hasattr(modulo_tts, "ChatterboxTTS"):
+            raise ImportError("El código indicado no contiene el cargador TTS de la demo ES-ES.")
     except Exception as e:  # noqa: BLE001
         enviar({"tipo": "error", "error": f"No puedo importar Chatterbox: {type(e).__name__}: {e}"})
         return 1
@@ -47,7 +86,9 @@ def main(argv=None):
             aviso = "No hay GPU con CUDA disponible; uso la CPU (más lento)."
             continue
         try:
-            motor, dispositivo = ChatterboxTTS.from_pretrained(d), d
+            motor, dispositivo = cargar_modelo_es_es(
+                modulo_tts, d, hf_hub_download, snapshot_download
+            ), d
             break
         except Exception as e:  # noqa: BLE001
             if d == "cuda" and args.dispositivo == "auto":
