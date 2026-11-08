@@ -79,6 +79,7 @@ class ReconocedorWhisper:
         exe = None
         manual = str(cfg_whisper.get("ejecutable", "") or "").strip()
         if manual:
+            manual = os.path.expanduser(manual)
             exe = manual if os.path.isfile(manual) else which(manual)
             if not exe:
                 notas.append(f"No existe el ejecutable configurado: {manual}")
@@ -93,6 +94,7 @@ class ReconocedorWhisper:
                 notas.append("No encuentro whisper-cli (whisper.cpp).")
         modelo = str(cfg_whisper.get("modelo", "") or "").strip()
         if modelo:
+            modelo = os.path.expanduser(modelo)
             if not os.path.isfile(modelo):
                 notas.append(f"No existe el modelo configurado: {modelo}")
                 modelo = ""

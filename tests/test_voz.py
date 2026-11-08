@@ -281,6 +281,20 @@ class PruebasWhisper(unittest.TestCase):
         r, notas = ReconocedorWhisper.detectar({}, solo_en, which=lambda n: "/x")
         self.assertIsNone(r)  # los modelos .en solo entienden inglés
 
+    def test_detectar_expande_rutas_configuradas_con_tilde(self):
+        ejecutable = self.dir / "whisper-cli"
+        modelo = self.dir / "ggml-small.bin"
+        ejecutable.write_text("x")
+        modelo.write_bytes(b"x")
+        with mock.patch("rem.voz.whisper.os.path.expanduser",
+                        side_effect=lambda ruta: ruta.replace("~/", str(self.dir) + os.sep)):
+            r, notas = ReconocedorWhisper.detectar(
+                {"ejecutable": "~/whisper-cli", "modelo": "~/ggml-small.bin"},
+                self.dir, which=lambda n: None)
+        self.assertEqual(r.comando_base, [str(ejecutable)])
+        self.assertEqual(r.modelo, str(modelo))
+        self.assertEqual(notas, [])
+
 
 class GrabFalsa:
     nombre = "falsa"

@@ -14,6 +14,16 @@ DIR_DATOS = RAIZ / "datos"
 RUTA_CONFIG = DIR_DATOS / "config.json"
 VERSION = 3
 
+
+def _rutas_chatterbox(sistema=None):
+    """Devuelve las rutas predeterminadas del entorno de voz según el sistema."""
+    windows = (sistema or os.name) == "nt"
+    python = "~/entornos/chatterbox/Scripts/python.exe" if windows else "~/entornos/chatterbox/bin/python"
+    return python, "~/chatterbox-es"
+
+
+_CHATTERBOX_PYTHON, _CHATTERBOX_CODIGO = _rutas_chatterbox()
+
 PREDETERMINADA = {
     "version": VERSION,
     "llm": {
@@ -74,8 +84,8 @@ PREDETERMINADA = {
     },
     "salida": {   # voz de Rem (Chatterbox ES-ES en un proceso aparte con su propio Python)
         "activada": False,                              # arrancar con la voz de Rem encendida
-        "python": "~/entornos/chatterbox/bin/python",   # Python del entorno de Chatterbox
-        "codigo": "~/chatterbox-es",                    # código de la demo oficial ES-ES
+        "python": _CHATTERBOX_PYTHON,                   # Python del entorno de Chatterbox
+        "codigo": _CHATTERBOX_CODIGO,                   # código de la demo oficial ES-ES
         "dispositivo": "auto",                          # auto (GPU y, si no cabe, CPU) | cuda | cpu
         "referencia": "",                               # wav opcional tuyo o autorizado para fijar la voz
         "exageracion": 0.5,

@@ -34,6 +34,17 @@ class PruebasConfig(unittest.TestCase):
         self.assertEqual(avisos, [])
         self.assertEqual(cfg["llm"]["provider"], "ollama")
 
+    def test_las_rutas_predeterminadas_de_chatterbox_dependen_del_sistema(self):
+        self.assertEqual(
+            config._rutas_chatterbox("posix"),
+            ("~/entornos/chatterbox/bin/python", "~/chatterbox-es"),
+        )
+        self.assertEqual(
+            config._rutas_chatterbox("nt"),
+            ("~/entornos/chatterbox/Scripts/python.exe", "~/chatterbox-es"),
+        )
+        self.assertFalse(config.PREDETERMINADA["salida"]["activada"])
+
     def test_el_proveedor_llm_valido_es_ollama(self):
         self.ruta.parent.mkdir(parents=True)
         self.ruta.write_text(json.dumps({"version": 3, "llm": {"provider": "ollama"}}),
