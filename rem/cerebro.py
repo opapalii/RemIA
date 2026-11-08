@@ -13,9 +13,18 @@ import json
 import hashlib
 
 from .estilo import DIRECTIVAS, Gobernador, Segmentador, detectar_tono
+from .arquitectura import (
+    LLMCancelled,
+    LLMError,
+    LLMFinishedEvent,
+    LLMTextEvent,
+    LLMToolCallsEvent,
+    LLMToolsUnsupported,
+    OllamaProvider,
+)
 from .intenciones import Intencion, analizar, parsear_musica
 from .memoria import MemoriaError
-from .ollama import Cancelacion, Cancelado, OllamaError, SinHerramientas
+from .ollama import Cancelacion, OllamaError
 from .perfil import detectar_nombre
 from .rutinas import Resolutor, Rutina, describir_paso, ejecutar as ejecutar_rutina, proponer
 from .texto import sin_acentos
@@ -151,9 +160,11 @@ class Cerebro:
     prob_nombre = 0.7   # probabilidad de dejar que use tu nombre cuando toca (1 de cada ~4 respuestas)
 
     def __init__(self, cfg, cliente, registro, perfil=None, azar=None, app=None, rutinas=None,
-                 memoria=None):
+                 memoria=None, proveedor=None):
         self.cfg = cfg
         self.cliente = cliente
+        self.proveedor = proveedor or OllamaProvider(cliente)
+        self._proveedor_inyectado = proveedor is not None
         self.registro = registro
         self.perfil = perfil
         self.azar = azar or random.Random()
@@ -172,6 +183,12 @@ class Cerebro:
     @property
     def modelo(self):
         return self.cfg["ollama"]["modelo"]
+
+    @property
+    def _proveedor_actual(self):
+        if self._proveedor_inyectado:
+            return self.proveedor
+        return OllamaProvider(self.cliente)
 
     @property
     def modo_respuesta(self):
@@ -428,24 +445,24 @@ class Cerebro:
                 m["primer_token_s"] = time.perf_counter() - t_ini
             if al_texto:
                 al_texto(g + " ")
-        for tipo, valor in self.cliente.chat(
+        for evento in self._proveedor_actual.chat(
                 self.modelo, mensajes, herramientas, self._opciones(vuelta), o["pensar"],
                 o["keep_alive"], cancelacion):
-            if tipo == "texto":
-                crudo.append(valor)
-                for f in seg.alimentar(valor):
+            if isinstance(evento, LLMTextEvent):
+                crudo.append(evento.texto)
+                for f in seg.alimentar(evento.texto):
                     emitir(f)
-            elif tipo == "llamadas":
+            elif isinstance(evento, LLMToolCallsEvent):
                 if m["primer_token_s"] is None:
                     m["primer_token_s"] = time.perf_counter() - t_ini
-                llamadas.extend(valor)
-            elif tipo == "fin":
-                fin = valor
+                llamadas.extend(evento.llamadas)
+            elif isinstance(evento, LLMFinishedEvent):
+                fin = evento.metricas
         if seg.buf.strip():
             emitir(seg.resto())
         m["llamadas_modelo"] += 1
-        m["tokens"] += fin.get("eval_count") or 0
-        m["_eval_s"] += (fin.get("eval_duration") or 0) / 1e9
+        m["tokens"] += fin.tokens
+        m["_eval_s"] += fin.duracion_s
         m["crudo"] = "".join(crudo).strip()
         return " ".join(gobernadas), llamadas
 
@@ -595,7 +612,7 @@ class Cerebro:
                 try:
                     texto_vuelta, llamadas = self._vuelta(mensajes, esquemas, al_texto, cancelacion,
                                                           m, t_ini, vuelta)
-                except SinHerramientas:   # este modelo no sabe usarlas: se le quitan y se sigue charlando
+                except LLMToolsUnsupported:   # este modelo no sabe usarlas: se le quitan y se sigue charlando
                     self._sin_tools.add(self.modelo)
                     if al_evento:
                         al_evento({"tipo": "aviso", "texto": f"El modelo {self.modelo} no admite "
@@ -622,7 +639,7 @@ class Cerebro:
                     mensajes.append({"role": "tool", "tool_name": nom, "content": res.para_modelo()})
                     resultados.append(res)
                 if cancelacion.cancelada:
-                    raise Cancelado()
+                    raise LLMCancelled()
                 modo = self.modo_respuesta
                 if resultados and all(r.directo for r in resultados) and (
                         modo == "directa"
@@ -635,10 +652,12 @@ class Cerebro:
                     break
             else:
                 final = ""
-        except Cancelado:
+        except LLMCancelled:
             cancelado = True
-        except OllamaError:
+        except LLMError as error:
             if intencion is None or not intencion.fallback:
+                if isinstance(error.__cause__, OllamaError):
+                    raise error.__cause__
                 raise
             final, usado_fallback = intencion.fallback, True   # la acción ya se hizo: se cuenta igual
             if al_texto:

@@ -7,6 +7,7 @@ from datetime import datetime
 
 from . import __version__, config as cfgmod
 from .acciones import RegistroAcciones
+from .arquitectura import OllamaProvider
 from .cerebro import Cerebro
 from .habla import Hablante, MotorChatterbox, Reproductor
 from .herramientas import Registro
@@ -490,7 +491,8 @@ def main(argv=None):
     voz.bloqueo_externo = hablante.esperando    # no te escucha mientras Rem habla
     rutinas = Almacen(cfgmod.DIR_DATOS / "rutinas.json")
     avisos += rutinas.avisos
-    cerebro = Cerebro(cfg, cliente, registro, perfil, app=AppRem(hablante), rutinas=rutinas)
+    cerebro = Cerebro(cfg, cliente, registro, perfil, app=AppRem(hablante), rutinas=rutinas,
+                      proveedor=OllamaProvider(cliente))
     sesion = Sesion(cfgmod.DIR_DATOS / "sesion.log")
 
     print(f"Rem · {__version__}")

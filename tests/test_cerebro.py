@@ -10,6 +10,14 @@ from types import SimpleNamespace
 
 from rem import config
 from rem.acciones import RegistroAcciones
+from rem.arquitectura import (
+    LLMCancelled,
+    LLMCompletionMetrics,
+    LLMError,
+    LLMFinishedEvent,
+    LLMTextEvent,
+    LLMToolCallsEvent,
+)
 from rem.cerebro import SISTEMA, Cerebro, construir_sistema
 from rem.perfil import Perfil
 from rem.herramientas import Registro
@@ -46,6 +54,70 @@ class Base(unittest.TestCase):
         self.cerebro = Cerebro(self.cfg, self.cliente, self.registro,
                                self.perfil if con_perfil else None, azar=random.Random(7), app=app, rutinas=rutinas)
         return self.cerebro
+
+
+class ProveedorFalso:
+    def __init__(self, *respuestas):
+        self.respuestas = list(respuestas)
+        self.llamadas = []
+
+    def chat(self, *args, **kwargs):
+        self.llamadas.append((args, kwargs))
+        respuesta = self.respuestas.pop(0)
+        if isinstance(respuesta, Exception):
+            raise respuesta
+        yield from respuesta
+
+
+class PruebasProveedorInyectado(Base):
+    def test_inyecta_proveedor_y_consumo_streaming_con_metricas(self):
+        self.preparar()
+        proveedor = ProveedorFalso([
+            LLMTextEvent("Hola. Soy Rem."),
+            LLMFinishedEvent(LLMCompletionMetrics(tokens=7, duracion_s=0.25)),
+        ])
+        cerebro = Cerebro(self.cfg, self.cliente, self.registro, proveedor=proveedor)
+
+        respuesta = cerebro.responder("hola")
+
+        self.assertEqual(respuesta["texto"], "Hola. Soy Rem.")
+        self.assertEqual(respuesta["metricas"]["tokens"], 7)
+        self.assertEqual(respuesta["metricas"]["tokens_s"], 28)
+        self.assertIs(cerebro.proveedor, proveedor)
+        self.assertEqual(len(proveedor.llamadas), 1)
+
+    def test_proveedor_inyectado_conserva_herramientas(self):
+        self.preparar()
+        proveedor = ProveedorFalso(
+            [
+                LLMToolCallsEvent([{
+                    "function": {"name": "hora_actual", "arguments": {}},
+                }]),
+                LLMFinishedEvent(LLMCompletionMetrics()),
+            ],
+            [
+                LLMTextEvent("Son las 21:34."),
+                LLMFinishedEvent(LLMCompletionMetrics(tokens=4, duracion_s=0.1)),
+            ],
+        )
+        cerebro = Cerebro(self.cfg, self.cliente, self.registro, proveedor=proveedor)
+
+        respuesta = cerebro.responder("hora")
+
+        self.assertEqual(respuesta["acciones"][0]["herramienta"], "hora_actual")
+        self.assertEqual(respuesta["texto"], "Son las 21:34.")
+        self.assertEqual(len(proveedor.llamadas), 2)
+
+    def test_proveedor_inyectado_conserva_cancelacion_y_errores(self):
+        self.preparar()
+        cancelado = ProveedorFalso(LLMCancelled())
+        cerebro = Cerebro(self.cfg, self.cliente, self.registro, proveedor=cancelado)
+        self.assertTrue(cerebro.responder("hola")["cancelado"])
+
+        error = ProveedorFalso(LLMError("fallo del proveedor"))
+        cerebro = Cerebro(self.cfg, self.cliente, self.registro, proveedor=error)
+        with self.assertRaises(LLMError):
+            cerebro.responder("hola")
 
 
 class PruebasInyeccionMemoria(Base):
