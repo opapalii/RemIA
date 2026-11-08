@@ -5,12 +5,25 @@ from pathlib import Path
 
 import evaluar_conversacion as ev
 from rem import config
+from rem.arquitectura import LLMCompletionMetrics, LLMFinishedEvent, LLMTextEvent
 from rem.ollama import Cliente
 
 from .ollama_falso import OllamaFalso
 
 
 class PruebasEvaluar(unittest.TestCase):
+    def test_evaluar_usa_el_proveedor_inyectado(self):
+        cfg = copy.deepcopy(config.PREDETERMINADA)
+        proveedor = _ProveedorFalso([
+            LLMTextEvent("Vale."),
+            LLMFinishedEvent(LLMCompletionMetrics()),
+        ])
+
+        res = ev.evaluar(cfg, object(), ["hola"], proveedor=proveedor)
+
+        self.assertEqual(res[0]["salida"], "Vale.")
+        self.assertEqual(proveedor.llamadas, 1)
+
     def test_pasa_las_frases_por_el_camino_real_y_detecta_problemas(self):
         guion = [{"texto": "Claro que sí. Dime más. Y qué más. Cuéntame todo. Vale."}] * len(ev.FRASES)
         with OllamaFalso(guion) as srv:
@@ -44,6 +57,16 @@ class PruebasEvaluar(unittest.TestCase):
             res = ev.evaluar(cfg, Cliente(srv.url, 5), ["hola", "otra"])
         self.assertEqual(len(res), 1)
         self.assertIn("error del modelo", "\n".join(ev.problemas(res)))
+
+
+class _ProveedorFalso:
+    def __init__(self, eventos):
+        self.eventos = eventos
+        self.llamadas = 0
+
+    def chat(self, *args, **kwargs):
+        self.llamadas += 1
+        yield from self.eventos
 
 
 if __name__ == "__main__":

@@ -7,11 +7,11 @@ from datetime import datetime
 
 from . import __version__, config as cfgmod
 from .acciones import RegistroAcciones
-from .arquitectura import OllamaProvider
+from .arquitectura import crear_proveedor
 from .cerebro import Cerebro
 from .habla import Hablante, MotorChatterbox, Reproductor
 from .herramientas import Registro
-from .ollama import Cancelacion, Cliente, OllamaError
+from .ollama import Cancelacion, OllamaError
 from .perfil import Perfil, limpiar_nombre
 from .plataforma import Plataforma
 from .rutinas import Almacen, describir_paso, ejecutar as ejecutar_rutina
@@ -480,7 +480,7 @@ def main(argv=None):
     acciones = RegistroAcciones(cfgmod.DIR_DATOS / "acciones.log",
                                 activo=cfg["registro"].get("acciones", True))
     registro = Registro(cfg, plat, acciones)
-    cliente = Cliente(cfg["ollama"]["host"], cfg["ollama"]["timeout_s"])
+    cliente, proveedor = crear_proveedor(cfg)
     try:
         voz = Voz.crear(cfg, cfgmod.RAIZ)
     except Exception as e:  # noqa: BLE001 - la voz es opcional: nunca debe impedir arrancar
@@ -492,7 +492,7 @@ def main(argv=None):
     rutinas = Almacen(cfgmod.DIR_DATOS / "rutinas.json")
     avisos += rutinas.avisos
     cerebro = Cerebro(cfg, cliente, registro, perfil, app=AppRem(hablante), rutinas=rutinas,
-                      proveedor=OllamaProvider(cliente))
+                      proveedor=proveedor)
     sesion = Sesion(cfgmod.DIR_DATOS / "sesion.log")
 
     print(f"Rem · {__version__}")

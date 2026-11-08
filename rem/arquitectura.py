@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Protocol, U
 from typing import Sequence
 from typing import runtime_checkable
 
+from .ollama import Cliente
+
 
 class LLMError(Exception):
     """Error normalizado de un proveedor de modelos."""
@@ -155,6 +157,16 @@ class EventBus:
         evento = Evento(tipo, datos)
         for callback in tuple(self._suscriptores.get(tipo, ())):
             callback(evento)
+
+
+def crear_proveedor(cfg):
+    """Construye el cliente y proveedor LLM seleccionados en la configuración."""
+    proveedor = cfg["llm"]["provider"]
+    if proveedor != "ollama":
+        raise ValueError(f"Proveedor LLM no soportado: {proveedor!r}")
+    opciones = cfg["ollama"]
+    cliente = Cliente(opciones["host"], opciones["timeout_s"])
+    return cliente, OllamaProvider(cliente)
 
 
 class OllamaProvider:

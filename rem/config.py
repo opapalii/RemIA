@@ -16,6 +16,9 @@ VERSION = 3
 
 PREDETERMINADA = {
     "version": VERSION,
+    "llm": {
+        "provider": "ollama",
+    },
     "ollama": {
         "host": "http://127.0.0.1:11434",
         "modelo": "huihui_ai/qwen3.5-abliterated:4b",
@@ -100,6 +103,7 @@ PREDETERMINADA = {
 }
 
 _LIBRES = {"aplicaciones", "tareas"}   # diccionarios cuyo contenido es libre
+_PROVEEDORES_LLM = {"ollama"}
 
 
 def ruta_memoria(cfg, dir_datos=DIR_DATOS):
@@ -139,6 +143,15 @@ def _fusionar(base, extra, avisos, ruta=""):
         else:
             avisos.append(f"'{donde}' tiene un tipo no válido; uso el valor por defecto.")
     return res
+
+
+def _validar_llm(cfg, avisos):
+    proveedor = cfg["llm"]["provider"]
+    if proveedor not in _PROVEEDORES_LLM:
+        avisos.append(
+            f"'llm.provider' no es válido ({proveedor!r}); uso explícitamente 'ollama'."
+        )
+        cfg["llm"]["provider"] = "ollama"
 
 
 # Valores por defecto que cambiaron. Solo se actualizan si siguen siendo los de la versión anterior.
@@ -202,6 +215,7 @@ def cargar(ruta=RUTA_CONFIG):
                       "he modificado: arréglalo o bórralo para que se cree uno nuevo.")
         return copy.deepcopy(PREDETERMINADA), avisos
     cfg = _fusionar(PREDETERMINADA, extra, avisos)
+    _validar_llm(cfg, avisos)
     if _migrar(extra, cfg, avisos):
         try:
             guardar(cfg, ruta)

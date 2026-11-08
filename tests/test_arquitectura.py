@@ -13,6 +13,7 @@ from rem.arquitectura import (
     LLMToolsUnsupported,
     MemoryService,
     OllamaProvider,
+    crear_proveedor,
 )
 from rem.memoria import SQLiteMemoryService
 from rem.ollama import Cancelado, OllamaError, SinHerramientas
@@ -20,6 +21,28 @@ from rem.secretos import obtener
 
 
 class PruebasArquitectura(unittest.TestCase):
+    def test_fabrica_ollama_construye_cliente_y_proveedor_sin_conectar(self):
+        cfg = {
+            "llm": {"provider": "ollama"},
+            "ollama": {"host": "http://127.0.0.1:1", "timeout_s": 17},
+        }
+
+        cliente, proveedor = crear_proveedor(cfg)
+
+        self.assertEqual(cliente.host, "http://127.0.0.1:1")
+        self.assertEqual(cliente.timeout_s, 17)
+        self.assertIsInstance(proveedor, OllamaProvider)
+        self.assertIs(proveedor.cliente, cliente)
+
+    def test_fabrica_rechaza_un_proveedor_no_soportado(self):
+        cfg = {
+            "llm": {"provider": "otro"},
+            "ollama": {"host": "http://127.0.0.1:1", "timeout_s": 17},
+        }
+
+        with self.assertRaisesRegex(ValueError, "no soportado"):
+            crear_proveedor(cfg)
+
     def test_event_bus_publica_eventos(self):
         recibidos = []
         bus = EventBus()

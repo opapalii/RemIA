@@ -29,6 +29,55 @@ class PruebasConfig(unittest.TestCase):
         self.assertEqual(cfg["ollama"]["modelo"], "otro:7b")
         self.assertEqual(cfg["ollama"]["num_ctx"], config.PREDETERMINADA["ollama"]["num_ctx"])
 
+    def test_el_proveedor_llm_predeterminado_es_ollama(self):
+        cfg, avisos = config.cargar(self.ruta)
+        self.assertEqual(avisos, [])
+        self.assertEqual(cfg["llm"]["provider"], "ollama")
+
+    def test_el_proveedor_llm_valido_es_ollama(self):
+        self.ruta.parent.mkdir(parents=True)
+        self.ruta.write_text(json.dumps({"version": 3, "llm": {"provider": "ollama"}}),
+                             encoding="utf-8")
+        cfg, avisos = config.cargar(self.ruta)
+        self.assertEqual(avisos, [])
+        self.assertEqual(cfg["llm"]["provider"], "ollama")
+
+    def test_proveedor_llm_desconocido_hace_fallback_y_avisa(self):
+        self.ruta.parent.mkdir(parents=True)
+        self.ruta.write_text(json.dumps({
+            "version": 3,
+            "llm": {"provider": "otro"},
+            "ollama": {"modelo": "otro:7b"},
+        }), encoding="utf-8")
+        cfg, avisos = config.cargar(self.ruta)
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("'llm.provider'", avisos[0])
+        self.assertIn("'ollama'", avisos[0])
+        self.assertEqual(cfg["llm"]["provider"], "ollama")
+        self.assertEqual(cfg["ollama"]["modelo"], "otro:7b")
+        self.assertEqual(cfg["ollama"]["num_ctx"], config.PREDETERMINADA["ollama"]["num_ctx"])
+
+    def test_proveedor_llm_de_tipo_invalido_hace_fallback_y_avisa(self):
+        self.ruta.parent.mkdir(parents=True)
+        self.ruta.write_text(json.dumps({"version": 3, "llm": {"provider": 7}}),
+                             encoding="utf-8")
+        cfg, avisos = config.cargar(self.ruta)
+        self.assertEqual(cfg["llm"]["provider"], "ollama")
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("'llm.provider'", avisos[0])
+
+    def test_configuracion_antigua_sin_bloque_llm_usa_ollama_y_conserva_opciones(self):
+        self.ruta.parent.mkdir(parents=True)
+        self.ruta.write_text(json.dumps({
+            "version": 3,
+            "ollama": {"modelo": "antiguo:7b", "temperatura": 0.9},
+        }), encoding="utf-8")
+        cfg, avisos = config.cargar(self.ruta)
+        self.assertEqual(avisos, [])
+        self.assertEqual(cfg["llm"]["provider"], "ollama")
+        self.assertEqual(cfg["ollama"]["modelo"], "antiguo:7b")
+        self.assertEqual(cfg["ollama"]["temperatura"], 0.9)
+
     def test_archivo_roto_no_se_sobrescribe_y_se_avisa(self):
         self.ruta.parent.mkdir(parents=True)
         self.ruta.write_text("{esto no es json", encoding="utf-8")

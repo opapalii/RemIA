@@ -18,6 +18,7 @@ from pathlib import Path
 
 from rem import config as cfgmod
 from rem.acciones import RegistroAcciones
+from rem.arquitectura import crear_proveedor
 from rem.cerebro import Cerebro
 from rem.estilo import _EMOJI, _RE_ACCION, _RE_FEM, _RE_MARCA
 from rem.herramientas import Registro
@@ -32,14 +33,15 @@ _GENERICA = re.compile(r"¿(?:en qué|cómo) (?:te )?puedo ayudar", re.I)
 _TECNICA = re.compile(r"/habla|--\w|\.json|\bconfig\b|\bpython\b|/home/", re.I)
 
 
-def evaluar(cfg, cliente, frases=FRASES, nombre="Jan"):
+def evaluar(cfg, cliente, frases=FRASES, nombre="Jan", proveedor=None):
     """Devuelve una lista de dicts: entrada, salida, segundos, tono, error."""
     with tempfile.TemporaryDirectory() as tmp:
         plat = PlataformaFalsa(instaladas=[app_instalada("Discord", ["/falso/discord"], ["discord"])])
         registro = Registro(cfg, plat, RegistroAcciones(Path(tmp) / "a.log", activo=False), datos_dir=tmp)
         perfil = Perfil(Path(tmp) / "perfil.json")
         perfil.guardar_nombre(nombre)
-        cerebro = Cerebro(cfg, cliente, registro, perfil, azar=random.Random(1), app=AppFalsa("apagada"))
+        cerebro = Cerebro(cfg, cliente, registro, perfil, azar=random.Random(1), app=AppFalsa("apagada"),
+                          proveedor=proveedor)
         res = []
         for f in frases:
             t0 = time.perf_counter()
@@ -88,7 +90,7 @@ def main(argv=None):
     cfg = copy.deepcopy(cfg)
     if args.modelo:
         cfg["ollama"]["modelo"] = args.modelo
-    cliente = Cliente(cfg["ollama"]["host"], cfg["ollama"]["timeout_s"])
+    cliente, proveedor = crear_proveedor(cfg)
     try:
         real = cliente.nombre_real(cfg["ollama"]["modelo"])
     except OllamaError as e:
@@ -99,7 +101,7 @@ def main(argv=None):
         return 1
     cfg["ollama"]["modelo"] = real
     print(f"Probando {real} con {len(FRASES)} frases (puede tardar unos minutos)...")
-    res = evaluar(cfg, cliente)
+    res = evaluar(cfg, cliente, proveedor=proveedor)
     avisos = problemas(res)
     lineas = [f"Evaluación de Rem · {datetime.now():%Y-%m-%d %H:%M} · modelo {real}", ""]
     for r in res:
