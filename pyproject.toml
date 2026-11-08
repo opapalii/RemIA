@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "remia"
+version = "0.5.1"
+description = "Asistente personal local para escritorio con conversación, herramientas y voz"
+readme = "LEEME.txt"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+microfono = ["sounddevice>=0.4.6"]
+test = []
+
+[tool.setuptools.packages.find]
+include = ["rem*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

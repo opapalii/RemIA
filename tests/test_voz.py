@@ -1,0 +1,398 @@
+import contextlib
+import io
+import json
+import os
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import wave
+from pathlib import Path
+from unittest import mock
+
+from rem import cli
+from rem.ollama import Cancelacion
+from rem.voz import ErrorVoz
+from rem.voz.audio import (BLOQUE_BYTES, Detector, Grabacion, GrabadoraProceso, GrabadoraSD,
+                           a_16k_mono, elegir_grabadora, escribir_wav, rms)
+from rem.voz.servicio import Escucha, Voz
+from rem.voz.whisper import ReconocedorWhisper, limpiar_transcripcion
+
+CFG = {"silencio_s": 0.5, "espera_voz_s": 5, "max_s": 10, "umbral": 0}
+
+
+def bloque(amp, tasa=16000, canales=1):
+    n = int(tasa * 0.1)
+    return b"".join(struct.pack("<h", amp if (i // 40) % 2 else -amp) * canales for i in range(n))
+
+
+class PruebasAudio(unittest.TestCase):
+    def test_rms_y_conversiones(self):
+        self.assertEqual(rms(b""), 0.0)
+        self.assertAlmostEqual(rms(struct.pack("<hh", 3000, -3000)), 3000)
+        a48 = struct.pack("<6h", 3, 6, 9, 30, 30, 30)
+        self.assertEqual(struct.unpack("<2h", a_16k_mono(a48, 48000, 1)), (6, 30))
+        est = struct.pack("<4h", 10, 30, -10, 10)
+        self.assertEqual(struct.unpack("<2h", a_16k_mono(est, 16000, 2)), (20, 0))
+        self.assertEqual(len(a_16k_mono(bloque(1000, 44100), 44100, 1)), 3200)  # 100 ms a 16 kHz
+
+    def test_wav(self):
+        with tempfile.TemporaryDirectory() as d:
+            ruta = Path(d) / "a.wav"
+            escribir_wav(ruta, bloque(500))
+            with wave.open(str(ruta)) as w:
+                self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth()), (16000, 1, 2))
+                self.assertEqual(w.getnframes(), 1600)
+
+
+class PruebasDetector(unittest.TestCase):
+    def correr(self, niveles, **kw):
+        d = Detector(**kw)
+        for n in niveles:
+            if d.alimentar(n) in ("fin", "sin_voz", "max"):
+                break
+        return d
+
+    def test_solo_silencio(self):
+        self.assertEqual(self.correr([10] * 50, espera_voz_s=1.0).estado, "sin_voz")
+
+    def test_frase_completa(self):
+        d = self.correr([10] * 5 + [4000] * 8 + [10] * 20, silencio_s=0.5)
+        self.assertEqual((d.estado, d.inicio, d.ultimo_voz), ("fin", 5, 13))
+
+    def test_un_golpe_suelto_no_es_voz(self):
+        d = self.correr([10] * 5 + [4000] + [10] * 20, espera_voz_s=1.0)
+        self.assertEqual(d.estado, "sin_voz")
+
+    def test_umbral_automatico_segun_el_ruido_de_fondo(self):
+        ruidoso = self.correr([100] * 5 + [280] * 6, espera_voz_s=60)   # umbral = 300
+        self.assertEqual(ruidoso.estado, "esperando")
+        self.assertEqual(self.correr([100] * 5 + [400] * 3, espera_voz_s=60).estado, "hablando")
+
+    def test_una_pausa_corta_no_corta_la_frase_y_el_maximo_si(self):
+        d = self.correr([10] * 5 + [4000] * 3 + [10] * 3 + [4000] * 3 + [10] * 20, silencio_s=1.0)
+        self.assertEqual(d.ultimo_voz, 14)
+        self.assertEqual(self.correr([10] * 5 + [4000] * 200, max_s=1.0).estado, "max")
+
+
+def script_audio(pre, habla, post):
+    return ("import sys,time,struct\n"
+            "b=lambda a:b''.join(struct.pack('<h',a if (i//40)%2 else -a) for i in range(1600))\n"
+            f"for x in [b(0)]*{pre}+[b(4000)]*{habla}+[b(0)]*{post}:\n"
+            "    sys.stdout.buffer.write(x);sys.stdout.buffer.flush();time.sleep(0.1)\n"
+            "time.sleep(30)\n")
+
+
+def grabadora_falsa(codigo):
+    return GrabadoraProceso("falsa", [sys.executable, "-c", codigo], lambda d: [])
+
+
+class PruebasGrabadoraProceso(unittest.TestCase):
+    def test_graba_una_frase_y_corta_en_el_silencio(self):
+        t0 = time.monotonic()
+        rec = grabadora_falsa(script_audio(5, 8, 30)).grabar(CFG)
+        self.assertEqual(rec.motivo, "fin")
+        self.assertLess(time.monotonic() - t0, 4)
+        self.assertEqual(len(rec.pcm), 14 * BLOQUE_BYTES)  # 0,3 s de margen a cada lado
+        self.assertGreater(rms(rec.pcm[5 * BLOQUE_BYTES:8 * BLOQUE_BYTES]), 3000)
+
+    def test_sin_voz(self):
+        rec = grabadora_falsa(script_audio(30, 0, 0)).grabar(dict(CFG, espera_voz_s=1.0))
+        self.assertEqual((rec.motivo, rec.pcm), ("sin_voz", b""))
+
+    def test_cancelar(self):
+        canc = Cancelacion()
+        threading.Timer(0.4, canc.cancelar).start()
+        t0 = time.monotonic()
+        rec = grabadora_falsa(script_audio(60, 0, 0)).grabar(CFG, canc)
+        self.assertEqual(rec.motivo, "cancelado")
+        self.assertLess(time.monotonic() - t0, 2)
+
+    def test_errores_claros(self):
+        with self.assertRaises(ErrorVoz) as cm:
+            grabadora_falsa("import sys; sys.stderr.write('boom'); sys.exit(2)").grabar(CFG)
+        self.assertIn("boom", str(cm.exception))
+        with self.assertRaises(ErrorVoz):
+            GrabadoraProceso("x", ["programa_que_no_existe_zzz"], lambda d: []).grabar(CFG)
+
+    def test_avisa_de_los_cambios_de_estado(self):
+        estados = []
+        grabadora_falsa(script_audio(5, 8, 30)).grabar(CFG, al_estado=estados.append)
+        self.assertEqual(estados, ["calibrando", "esperando", "hablando", "fin"])
+
+
+class SDFalso:
+    class PortAudioError(Exception):
+        pass
+
+    def __init__(self, dispositivos, tasas=(16000,), plan=None):
+        self.dispositivos, self.tasas, self.plan, self.abiertos = dispositivos, tasas, plan or [], []
+        self.RawInputStream = self._crear
+
+    def query_devices(self, device=None, kind=None):
+        return self.dispositivos if device is None and kind is None else {"default_samplerate": 48000}
+
+    def _crear(self, **kw):
+        if kw["samplerate"] not in self.tasas or kw["channels"] != 1:
+            raise self.PortAudioError("Invalid sample rate")
+        self.abiertos.append(kw)
+        plan = self.plan
+
+        class S:
+            def start(s):
+                def corre():
+                    for amp in plan:
+                        kw["callback"](bloque(amp, kw["samplerate"]), 0, None, None)
+                        time.sleep(0.01)
+                threading.Thread(target=corre, daemon=True).start()
+            stop = close = lambda s: None
+        return S()
+
+
+USB = [{"name": "HDMI", "max_input_channels": 0}, {"name": "Micrófono USB", "max_input_channels": 1}]
+
+
+class PruebasSounddevice(unittest.TestCase):
+    PLAN = [0] * 5 + [4000] * 8 + [0] * 30
+
+    def test_graba(self):
+        sd = SDFalso(USB, plan=self.PLAN)
+        rec = GrabadoraSD(sd).grabar(CFG)
+        self.assertEqual((rec.motivo, len(rec.pcm)), ("fin", 14 * BLOQUE_BYTES))
+
+    def test_si_16k_no_vale_prueba_la_tasa_del_dispositivo(self):
+        sd = SDFalso(USB, tasas=(48000,), plan=self.PLAN)
+        rec = GrabadoraSD(sd).grabar(CFG)
+        self.assertEqual(sd.abiertos[0]["samplerate"], 48000)
+        self.assertEqual((rec.motivo, len(rec.pcm)), ("fin", 14 * BLOQUE_BYTES))
+
+    def test_elegir_microfono_por_nombre_y_error_si_no_existe(self):
+        sd = SDFalso(USB, plan=self.PLAN)
+        GrabadoraSD(sd).grabar(dict(CFG, microfono="usb"))
+        self.assertEqual(sd.abiertos[0]["device"], 1)
+        with self.assertRaises(ErrorVoz):
+            GrabadoraSD(sd).grabar(dict(CFG, microfono="no existe"))
+        self.assertEqual(GrabadoraSD(sd).listar(), [("1", "Micrófono USB")])
+
+    def test_ninguna_tasa_valida(self):
+        with self.assertRaises(ErrorVoz):
+            GrabadoraSD(SDFalso(USB, tasas=())).grabar(CFG)
+
+    def test_elegir_grabadora(self):
+        g, _ = elegir_grabadora({}, sd=SDFalso(USB))
+        self.assertEqual(g.nombre, "sounddevice")
+        sin = SDFalso([{"name": "HDMI", "max_input_channels": 0}])
+        g, notas = elegir_grabadora({}, sd=sin, which=lambda n: None, sistema="linux")
+        self.assertIsNone(g)
+        self.assertTrue(any("arecord" in n for n in notas))
+        g, _ = elegir_grabadora({}, sd=sin, which=lambda n: "/usr/bin/" + n if n == "parec" else None,
+                                sistema="linux")
+        self.assertEqual((g.nombre, "--rate=16000" in g.comando_base), ("parec", True))
+        g, _ = elegir_grabadora({}, sd=sin, which=lambda n: "/usr/bin/arecord" if n == "arecord" else None,
+                                sistema="linux")
+        self.assertEqual(g.nombre, "arecord")
+        g, _ = elegir_grabadora({}, sd=sin, which=lambda n: "/x", sistema="windows")
+        self.assertIsNone(g)
+
+
+FALSO = """import sys, json, os, time
+open(os.environ["FAKE_ARGS"], "w").write(json.dumps(sys.argv[1:]))
+m = os.environ.get("FAKE_MODO", "ok")
+if m == "ok":
+    print(" [BLANK_AUDIO] Abre Discord, por favor. ")
+elif m == "error":
+    sys.stderr.write("modelo corrupto"); sys.exit(3)
+else:
+    time.sleep(30)
+"""
+
+
+class PruebasWhisper(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.script = self.dir / "fake_whisper.py"
+        self.script.write_text(FALSO, encoding="utf-8")
+        self.modelo = self.dir / "ggml-small.bin"
+        self.modelo.write_bytes(b"x")
+        self.args = self.dir / "args.json"
+        p = mock.patch.dict(os.environ, {"FAKE_ARGS": str(self.args), "FAKE_MODO": "ok"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def rec(self, **kw):
+        return ReconocedorWhisper([sys.executable, str(self.script)], self.modelo, hilos=3, **kw)
+
+    def test_comando_y_texto_limpio(self):
+        self.assertEqual(self.rec().transcribir("a.wav"), "Abre Discord, por favor.")
+        a = json.loads(self.args.read_text())
+        self.assertEqual(a, ["-m", str(self.modelo), "-f", "a.wav", "-l", "es", "-nt", "-np",
+                             "-t", "3", "-ng"])
+        self.rec(gpu=True).transcribir("a.wav")
+        self.assertNotIn("-ng", json.loads(self.args.read_text()))
+
+    def test_errores_tiempo_y_cancelacion(self):
+        os.environ["FAKE_MODO"] = "error"
+        with self.assertRaises(ErrorVoz) as cm:
+            self.rec().transcribir("a.wav")
+        self.assertIn("código 3", str(cm.exception))
+        self.assertIn("modelo corrupto", str(cm.exception))
+        os.environ["FAKE_MODO"] = "lento"
+        with self.assertRaises(ErrorVoz) as cm:
+            self.rec(timeout_s=0.6).transcribir("a.wav")
+        self.assertIn("tardó más", str(cm.exception))
+        canc = Cancelacion()
+        threading.Timer(0.4, canc.cancelar).start()
+        t0 = time.monotonic()
+        self.assertEqual(self.rec().transcribir("a.wav", canc), "")
+        self.assertLess(time.monotonic() - t0, 3)
+
+    def test_sin_modelo(self):
+        with self.assertRaises(ErrorVoz):
+            ReconocedorWhisper(["x"], self.dir / "no_existe.bin").transcribir("a.wav")
+
+    def test_limpiar_transcripcion(self):
+        for vacio in ("[BLANK_AUDIO]", " (música) ", "♪♪", "Subtítulos realizados por la comunidad de Amara.org"):
+            self.assertEqual(limpiar_transcripcion(vacio), "", vacio)
+        self.assertEqual(limpiar_transcripcion("Hola (risas) qué tal\n"), "Hola qué tal")
+
+    def test_detectar_programa_y_modelo(self):
+        (self.dir / "modelos").mkdir()
+        for n in ("ggml-base.bin", "ggml-small.bin", "ggml-small.en.bin"):
+            (self.dir / "modelos" / n).write_bytes(b"x")
+        r, notas = ReconocedorWhisper.detectar({}, self.dir, which=lambda n: "/usr/bin/whisper-cli" if n == "whisper-cli" else None)
+        self.assertEqual((r.comando_base, os.path.basename(r.modelo), notas), (["/usr/bin/whisper-cli"], "ggml-small.bin", []))
+        r, notas = ReconocedorWhisper.detectar({}, self.dir, which=lambda n: None)
+        self.assertIsNone(r)
+        self.assertIn("No encuentro whisper-cli (whisper.cpp).", notas)
+        (self.dir / "whisper").mkdir()
+        (self.dir / "whisper" / "whisper-cli").write_text("x")
+        r, _ = ReconocedorWhisper.detectar({}, self.dir, which=lambda n: None)
+        self.assertEqual(r.comando_base, [str(self.dir / "whisper" / "whisper-cli")])
+        r, notas = ReconocedorWhisper.detectar({"ejecutable": "/no/existe", "modelo": "/no/modelo.bin"}, self.dir, which=lambda n: None)
+        self.assertIsNone(r)
+        self.assertEqual(len(notas), 2)
+        solo_en = self.dir / "solo_en"
+        (solo_en / "modelos").mkdir(parents=True)
+        (solo_en / "modelos" / "ggml-small.en.bin").write_bytes(b"x")
+        r, notas = ReconocedorWhisper.detectar({}, solo_en, which=lambda n: "/x")
+        self.assertIsNone(r)  # los modelos .en solo entienden inglés
+
+
+class GrabFalsa:
+    nombre = "falsa"
+
+    def __init__(self, rec):
+        self.rec = rec
+
+    def grabar(self, cfg, cancelacion=None, al_estado=None):
+        return self.rec
+
+    def listar(self):
+        return [("0", "Micro A"), ("1", "Micro B")]
+
+
+class RecFalso:
+    def __init__(self, texto="abre discord", error=None):
+        self.texto, self.error, self.rutas, self.wav = texto, error, [], None
+        self.comando_base, self.modelo, self.idioma, self.hilos, self.gpu = ["w"], "m.bin", "es", 4, False
+
+    def transcribir(self, ruta, cancelacion=None):
+        self.rutas.append(ruta)
+        with wave.open(ruta) as w:
+            self.wav = (w.getframerate(), w.getnchannels(), w.getsampwidth())
+        if self.error:
+            raise self.error
+        return self.texto
+
+
+CFGV = {"voz": {"microfono": ""}}
+PCM = bloque(3000)
+
+
+class PruebasServicio(unittest.TestCase):
+    def test_flujo_normal_y_no_se_conserva_el_audio(self):
+        rec = RecFalso()
+        e = Voz(CFGV, GrabFalsa(Grabacion(PCM, "fin")), rec).escuchar()
+        self.assertEqual((e.texto, e.motivo), ("abre discord", "fin"))
+        self.assertEqual(rec.wav, (16000, 1, 2))
+        self.assertFalse(os.path.exists(rec.rutas[0]))
+
+    def test_sin_voz_y_cancelado_no_llaman_a_whisper(self):
+        rec = RecFalso()
+        for motivo in ("sin_voz", "cancelado"):
+            e = Voz(CFGV, GrabFalsa(Grabacion(b"", motivo)), rec).escuchar()
+            self.assertEqual((e.texto, e.motivo), ("", motivo))
+        self.assertEqual(rec.rutas, [])
+
+    def test_errores(self):
+        rec = RecFalso(error=ErrorVoz("fallo"))
+        with self.assertRaises(ErrorVoz):
+            Voz(CFGV, GrabFalsa(Grabacion(PCM)), rec).escuchar()
+        self.assertFalse(os.path.exists(rec.rutas[0]))  # tampoco queda si falla
+        v = Voz(CFGV, GrabFalsa(Grabacion(PCM)), RecFalso())
+        v.bloqueada = True
+        with self.assertRaises(ErrorVoz) as cm:
+            v.escuchar()
+        self.assertIn("hablando", str(cm.exception))
+        with self.assertRaises(ErrorVoz) as cm:
+            Voz(CFGV, None, None).escuchar()
+        self.assertIn("no está lista", str(cm.exception))
+
+    def test_ayuda_de_instalacion(self):
+        texto = "\n".join(Voz(CFGV, None, None, ["nota x"], "/home/yo/RemIA").estado_texto())
+        for frag in ("NO disponible", "nota x", "sudo pacman -S whisper-cpp", "curl -L -o /home/yo/RemIA/modelos/ggml-small.bin",
+                     "huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin", "alsa-utils"):
+            self.assertIn(frag, texto)
+        ok = Voz(CFGV, GrabFalsa(Grabacion()), RecFalso())
+        self.assertTrue(ok.lista)
+        self.assertEqual(ok.ayuda_instalacion(), [])
+
+
+class PruebasInterfazDeVoz(unittest.TestCase):
+    def ejecutar(self, linea, voz, estado=None, cfg=None):
+        estado = {"voz": False} if estado is None else estado
+        cfg = cfg or {"voz": {"microfono": ""}}
+        guardados = []
+        salida = io.StringIO()
+        with contextlib.redirect_stdout(salida):
+            manejado = cli._cmd_voz(linea, voz, cfg, estado, guardar=guardados.append)
+        return manejado, salida.getvalue(), estado, cfg, guardados
+
+    def test_modo_voz_solo_si_esta_lista(self):
+        _, texto, estado, *_ = self.ejecutar("/voz on", Voz(CFGV, None, None))
+        self.assertFalse(estado["voz"])
+        self.assertIn("pacman", texto)
+        _, texto, estado, *_ = self.ejecutar("/voz on", Voz(CFGV, GrabFalsa(Grabacion()), RecFalso()))
+        self.assertTrue(estado["voz"])
+        _, _, estado, *_ = self.ejecutar("/voz off", Voz(CFGV, None, None), {"voz": True})
+        self.assertFalse(estado["voz"])
+
+    def test_micros_y_micro(self):
+        v = Voz(CFGV, GrabFalsa(Grabacion()), RecFalso())
+        self.assertIn("1: Micro B", self.ejecutar("/micros", v)[1])
+        manejado, texto, _, cfg, guardados = self.ejecutar("/micro 1", v)
+        self.assertEqual((cfg["voz"]["microfono"], len(guardados)), ("1", 1))
+        self.assertEqual(self.ejecutar("/micro auto", v, cfg=cfg)[3]["voz"]["microfono"], "")
+        self.assertFalse(self.ejecutar("/nombre", v)[0])  # no es un comando de voz
+
+    def test_escuchar_devuelve_texto_o_error(self):
+        class V:
+            def __init__(self, r=None, e=None):
+                self.r, self.e = r, e
+
+            def escuchar(self, canc, aviso):
+                aviso("esperando")
+                if self.e:
+                    raise self.e
+                return self.r
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli._escuchar(V(Escucha("hola")))[0].texto, "hola")
+            self.assertEqual(cli._escuchar(V(e=ErrorVoz("sin micro")))[1], "sin micro")
+
+
+if __name__ == "__main__":
+    unittest.main()

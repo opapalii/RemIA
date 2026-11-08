@@ -1,0 +1,108 @@
+REMIA - asistente personal local para escritorio (versión 0.5.1)
+
+QUÉ HAY
+Un chat de texto con Rem en la terminal. Usa Ollama (modelo por defecto:
+huihui_ai/qwen3.5-abliterated:2b) y puede usar herramientas reales: abrir cualquier
+aplicación instalada (Discord, Spotify, Brave, Steam...), abrir páginas web y carpetas,
+buscar archivos por nombre y decir la hora o la fecha.
+La interfaz actual es de terminal. La voz de salida está integrada de forma opcional;
+el avatar gráfico y la memoria completa siguen pendientes de fases posteriores.
+
+CAMBIOS DE LA 0.5.1
+ - Se estabilizó la cancelación de respuestas y el cierre de recursos de TTS.
+ - Se añadió pyproject.toml; las dependencias pesadas siguen siendo opcionales.
+ - Se prepararon contratos para proveedores LLM, STT, TTS, memoria y eventos sin cambiar
+   el flujo actual de Ollama.
+ - Las credenciales de Spotify pueden proporcionarse mediante REMIA_SPOTIFY_CLIENT_ID y
+   REMIA_SPOTIFY_CLIENT_SECRET, evitando guardarlas en config.json.
+
+CAMBIOS ANTERIORES
+ - Rem ya no dice «mou» (ahora «nya», «hmph»...), no te llama por una interjección, y a
+   «hola» responde al instante con su personalidad. Las herramientas solo se ofrecen al
+   modelo cuando lo que dices parece una acción (/herramientas siempre para forzarlo): chat
+   más rápido y menos confuso para el modelo pequeño. Tu config.json antiguo se actualiza
+   solo en lo que seguía con el valor de siempre (te avisa al arrancar).
+ - probar_tts.py: mide Chatterbox ES-ES en tu PC (mira la sección FASE D, más abajo).
+
+NOVEDADES DE LA 0.3.0
+ - Personalidad: Rem es cariñosa, con un puntito tsundere (se queja de vez en cuando) y
+   habla como una persona, en frases cortas.
+ - Tu nombre: dile «me llamo Ana» o usa /nombre Ana. Se guarda en datos/perfil.json
+   (puedes abrirlo o borrarlo; /olvidar nombre). Rem ya no confunde su nombre con el tuyo.
+ - Voz de entrada (pulsar para hablar): /hablar graba una frase, la transcribe con
+   whisper.cpp (en tu PC, sin internet) y se la manda a Rem. /voz on = pulsar Enter sin
+   escribir para hablar. El audio nunca se guarda.
+ - Tras usar una herramienta habla el modelo (con su personalidad); si algo falla o no se
+   pudo comprobar, frase fija y honesta. Cambiar: /respuesta mixto|directa|modelo.
+ - Rem busca entre TODAS las aplicaciones instaladas (Discord, Spotify...).
+
+VOZ: QUÉ INSTALAR (escribe /voz dentro de Rem y te dice qué falta, con los comandos)
+   CachyOS / Arch:
+     sudo pacman -S whisper-cpp
+     mkdir -p ~/Documents/RemIA/modelos && curl -L -o ~/Documents/RemIA/modelos/ggml-small.bin \
+       https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+   (el modelo pesa 466 MiB y usa ~850 MB de RAM). Para grabar, Rem usa sounddevice si lo
+   tienes, o parec/arecord (ya vienen con el sistema en casi todos los Linux).
+   Windows: se hará en el siguiente paso (necesita Python 3.11 y whisper-cli.exe).
+
+REQUISITOS
+Python 3.9 o posterior y Ollama abierto. El núcleo no requiere paquetes Python externos.
+Instalación editable opcional:  python -m pip install -e .
+Para entrada de voz con sounddevice:  python -m pip install -e ".[microfono]"
+En Linux también puede usarse parec o arecord. Chatterbox requiere un entorno separado
+y sus dependencias no forman parte de la instalación normal.
+
+ACTUALIZAR DESDE UNA VERSIÓN ANTERIOR
+Extrae el zip encima de tu carpeta RemIA reemplazando los archivos. La carpeta datos/
+(configuración, registros) no se toca. En Linux, desde la carpeta donde esté el zip:
+    unzip -o rem_fase_d1.zip -d ~/Documents
+
+1) COMPROBAR QUE TODO FUNCIONA (30 s)
+   En una terminal, dentro de la carpeta RemIA:
+       python -m unittest discover -s tests -t .
+   Debe terminar con la palabra OK y sin tracebacks. Puede decir "skipped=N": son
+   pruebas de otro sistema operativo y es normal.
+
+2) HABLAR CON REM
+       python -m rem          (o doble clic en iniciar_rem.bat en Windows)
+   Escribe /ayuda para ver los comandos. Ctrl+C mientras Rem responde la interrumpe.
+   Para ver qué aplicaciones conoce:  /apps buscar discord
+
+DÓNDE SE GUARDA TODO (carpeta datos/, se crea sola)
+   config.json   configuración (modelo, carpetas permitidas, aplicaciones, tareas...)
+   acciones.log  historial de acciones que Rem ha ejecutado (sin claves ni parámetros de URL)
+   sesion.log    texto de la última sesión (se sobrescribe cada vez; bórralo si quieres)
+
+ARQUITECTURA EN PREPARACIÓN
+El módulo rem/arquitectura.py define contratos opt-in para LLMProvider, STTProvider,
+TTSProvider, ConversationOrchestrator y MemoryService, además de un EventBus local.
+No reemplaza todavía las clases actuales: sirve para migrarlas gradualmente.
+
+SECRETOS Y PRIVACIDAD
+ - No pongas credenciales de Spotify en archivos compartidos ni las publiques.
+ - Preferiblemente define REMIA_SPOTIFY_CLIENT_ID y REMIA_SPOTIFY_CLIENT_SECRET en el
+   entorno del usuario; los valores antiguos de config.json se mantienen como fallback.
+ - sesion.log puede contener conversaciones y acciones; bórralo o desactiva el registro
+   si no quieres conservar esos datos.
+
+SEGURIDAD
+ - Rem nunca ejecuta texto libre como comando: solo sus herramientas, con argumentos
+   validados. Las aplicaciones salen del menú de aplicaciones del sistema (nunca una
+   ruta inventada), las URLs son solo http/https y las carpetas, solo las permitidas.
+ - Las tareas predefinidas (config.json > herramientas > tareas) piden tu confirmación.
+ - Rem solo da una acción por hecha cuando la herramienta se lo confirma; si no ha
+   podido comprobar que algo se abrió, lo dice.
+
+FASE D: MEDIR LA VOZ DE REM (Chatterbox ES-ES)
+   El ajuste ES-ES NO se carga con "pip install chatterbox-tts": usa el código de la demo
+   oficial (un Space de Hugging Face). Necesita Python 3.11 y un entorno aparte.
+   Espacio: unos 10 GB entre dependencias (PyTorch con CUDA) y modelos (estimación; el
+   modelo T3 ES-ES solo ya pesa 2 GiB).
+     df -h ~ | tail -1
+     sudo pacman -S uv git
+     uv venv --seed --python 3.11 ~/entornos/chatterbox
+     git clone https://huggingface.co/spaces/ResembleAI/Chatterbox-Multilingual-TTS-es-es ~/chatterbox-es
+     ~/entornos/chatterbox/bin/python -m pip install -r ~/chatterbox-es/requirements.txt
+     ~/entornos/chatterbox/bin/python ~/Documents/RemIA/probar_tts.py --codigo ~/chatterbox-es
+   Con el modelo de Rem cargado (abre antes "python -m rem" en otra terminal) para medir en
+   condiciones reales. Genera tts_resultados.txt y audios en datos/tts_pruebas/ para escuchar.
