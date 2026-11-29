@@ -25,3 +25,6 @@ Con el modelo configurado, el centro abre la escena. **Historial** muestra el ch
 ### Validación de la fase 3
 
 Se ejecutó un toque central desde QML en cada una de las nueve variantes y se comprobó la llegada de la respuesta al diálogo. Con áreas declaradas se consulta el hit-test del modelo; sin ellas se usa su rectángulo y el gesto corporal disponible. No se asignan regiones de cabeza ficticias. El banco WebGL presentó entre 29,68 y 30,38 FPS en las nueve primeras cargas a 30 FPS. La prueba gráfica cubre el bloqueo de clics repetidos y de clics durante un turno.
+### Validación de la fase 4
+
+Las propuestas se habilitan en Ajustes → Avatar. Las frecuencias frecuente, normal y espaciada requieren 3, 10 y 25 minutos de inactividad en RemIA. Hay un máximo de tres por sesión. Tras una propuesta se espera un turno del usuario y se descarta visualmente al escribir, al iniciar una acción o pasados 15 segundos. El personaje usa reglas locales y lee hora, día, batería y carga solo con sus respectivas opciones. La reacción al cambio de ventana usa únicamente su identificador efímero y requiere permiso. El modo Gaming conserva su permiso independiente. Para reconstruir la referencia completa del proyecto en el worktree de restauración, aplicar también el commit `44cff22`, que contiene el script OCR previo.

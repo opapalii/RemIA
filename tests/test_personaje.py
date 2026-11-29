@@ -5,6 +5,7 @@ import unittest
 from rem.arquitectura import EventBus
 from rem.memoria import SQLiteMemoryService
 from rem.personaje import BASE, Personaje
+from rem.ambiente import Ambiente, Iniciativa
 
 
 class PruebasPersonaje(unittest.TestCase):
@@ -45,3 +46,15 @@ class PruebasPersonaje(unittest.TestCase):
         self.rem.restaurar({'niveles': {'energia': 200, 'curiosidad': True},
                             'intereses': 'desconocido'})
         self.assertEqual(self.rem.niveles, BASE)
+
+    def test_propuestas_limitadas_y_sin_insistencia(self):
+        i = Iniciativa()
+        self.assertEqual(Ambiente().leer(dict(reloj=False, equipo=False)), {})
+        self.assertFalse(i.elegir(self.rem, {'carga_alta': True}))
+        distintas = set()
+        for _ in range(3):
+            distintas.add(i.elegir(self.rem, {}))
+            self.assertFalse(i.elegir(self.rem, {}))
+            i.sin_respuesta = False
+        self.assertEqual(len(distintas), 3)
+        self.assertFalse(i.elegir(self.rem, {}))

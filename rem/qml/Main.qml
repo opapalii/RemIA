@@ -11,6 +11,8 @@ ApplicationWindow {
     readonly property bool vacia: historial.count === 0
     readonly property bool escena: rem.opcionesPersonaje.escena && (!!rem.avatarPlan.modelo || rem.opcionesPersonaje.escena_elegida)
     readonly property bool escenaVisible: escena && visible && visibility !== Window.Minimized
+    readonly property bool admitePropuesta: visible && !preferencias.opened && !confirmar.opened && !vestuario.opened && !rendimiento.opened
+    onAdmitePropuestaChanged: if (!admitePropuesta && rem) rem.descartarPropuesta()
     onEscenaVisibleChanged: if (rem) rem.mostrarEscena(escenaVisible)
     readonly property int margen: amplia ? 24 : 16
 
@@ -93,8 +95,8 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         enabled: !preferencias.opened && !confirmar.opened && !vestuario.opened && !rendimiento.opened &&
-                 (rem.enTurno || rem.hablando || rem.manosLibres || rem.fase === "pensando")
-        onActivated: rem.cancelar()
+                 (rem.propuesta.length > 0 || rem.enTurno || rem.hablando || rem.manosLibres || rem.fase === "pensando")
+        onActivated: rem.propuesta ? rem.descartarPropuesta() : rem.cancelar()
     }
 
     RowLayout {
@@ -425,6 +427,15 @@ ApplicationWindow {
                     width: Math.min(parent.width - 32, 760)
                     height: Math.min(parent.height * .42, 175)
                 }
+                Button {
+                    anchors.bottom: parent.bottom
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottomMargin: 12
+                    visible: rem.propuesta.length > 0
+                    text: rem.propuesta + "  ×"
+                    Accessible.description: "Descartar propuesta"
+                    onClicked: rem.descartarPropuesta()
+                }
             }
 
             Rectangle {
@@ -464,6 +475,7 @@ ApplicationWindow {
                                 ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                                 TextArea {
                                     id: borrador
+                                    onTextChanged: if (ventana.rem) ventana.rem.editarBorrador(text.length > 0)
                                     objectName: "borrador"
                                     placeholderText: "Escribe a RemIA…"
                                     color: Theme.tinta

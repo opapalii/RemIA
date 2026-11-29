@@ -394,3 +394,6 @@ El centro permite alternar la escena alrededor del Live2D y el historial tradici
 ## Character Life · Expresión e interacción
 
 En la escena y en el escritorio, un toque compatible activa un gesto y una frase local con ocho segundos de pausa entre toques. La mirada y las reacciones se configuran en Ajustes → Avatar. Las capas de expresión aprovechan los parámetros que declara cada modelo.
+## Character Life · Iniciativa
+
+Hay propuestas contextuales opcionales en la escena, el chat y los bocadillos del escritorio. Están desactivadas de inicio. En Ajustes → Avatar se puede permitir la hora, la batería y carga de CPU, o la reacción visual al cambio de ventana. La política de no insistir, el límite por sesión y la prioridad del borrador tienen pruebas específicas.

@@ -21,15 +21,31 @@ ColumnLayout {
         error = ""
     }
     function guardar() {
-        const cambios = rem.mascotaDisponible ? {
+        const cambios = {
             modo: modo.currentValue,
             frecuencia_movimiento: paseos.currentValue,
             frecuencia_interacciones: interacciones.currentValue
-        } : {}
+        }
         error = rem.guardarAvatar(modelo.text, runtime.text, fps.value, cambios)
         return !error
     }
     spacing: 9
+    Label { text: "Personaje"; font.bold: true; color: Theme.tinta }
+    Repeater {
+        model: [
+            ["iniciativa", "Permitir propuestas ocasionales"],
+            ["silencio", "No molestar"],
+            ["reloj", "Usar hora y día en las propuestas"],
+            ["equipo", "Consultar batería y carga general de CPU"],
+            ["ventana_activa", "Reaccionar a cambios de ventana activa"]
+        ]
+        delegate: Switch {
+            required property var modelData
+            text: modelData[1]
+            checked: panel.rem.opcionesPersonaje[modelData[0]]
+            onClicked: panel.rem.cambiarPersonaje(modelData[0], checked)
+        }
+    }
     Switch {
         text: "Seguir el cursor con la mirada"
         checked: panel.rem.opcionesPersonaje.mirada
@@ -51,7 +67,6 @@ ColumnLayout {
         valueRole: "id"
     }
     GridLayout {
-        visible: panel.rem && panel.rem.mascotaDisponible
         Layout.fillWidth: true
         columns: 2
         rowSpacing: 6

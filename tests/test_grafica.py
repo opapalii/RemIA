@@ -40,6 +40,26 @@ class PruebasGrafica(unittest.TestCase):
         self.ventana = grafica.Ventana()
         self.addCleanup(self.ventana.close)
 
+    def test_iniciativa_cede_al_borrador_y_respeta_silencio(self):
+        v = self.ventana
+        v.hablante.esperando.return_value = False
+        v.cfg['personaje']['iniciativa'] = True
+        v._configurar_iniciativa()
+        v._ultima_interaccion -= 1000
+        with mock.patch.object(v, 'raiz') as raiz:
+            raiz.isActive.return_value = True
+            raiz.property.return_value = True
+            v._proponer()
+            self.assertTrue(v.propuesta)
+            v.editarBorrador(True)
+            self.assertFalse(v.propuesta)
+            v._ultima_interaccion -= 1000
+            v._proponer()
+            self.assertFalse(v.propuesta)
+        v.cfg['personaje']['silencio'] = True
+        v._configurar_iniciativa()
+        self.assertFalse(v._iniciativa_timer.isActive())
+
     def test_toque_respeta_turno_y_pausa_sin_iniciar_voz(self):
         v = self.ventana
         v.hablante.esperando.return_value = False

@@ -17,6 +17,7 @@ from . import config
 from .acciones import RegistroAcciones
 from .arquitectura import EventBus, crear_proveedor
 from .personaje import Personaje
+from .ambiente import Ambiente, Iniciativa
 from .cerebro import Cerebro
 from .cli import AppRem, _abrir_memoria
 from .comportamiento import FRECUENCIAS, MODOS, ajustes_validos
@@ -67,6 +68,7 @@ class Ventana(QObject):
     gamingCambiado = Signal()
     expresionCambiada = Signal()
     personajeCambiado = Signal()
+    propuestaCambiada = Signal()
 
     def __init__(self):
         super().__init__()
@@ -75,6 +77,15 @@ class Ventana(QObject):
         self._ultimo_toque = float('-inf')
         self.eventos = EventBus()
         self.personaje = Personaje(self.eventos)
+        self.ambiente = Ambiente()
+        self.iniciativa = Iniciativa()
+        self._propuesta = ''
+        self._borrador = False
+        self._ultima_interaccion = self._inicio_sesion = time.monotonic()
+        self._iniciativa_timer = QTimer(self)
+        self._iniciativa_timer.timeout.connect(self._proponer)
+        self._ocultar_propuesta = QTimer(self, interval=15000, singleShot=True)
+        self._ocultar_propuesta.timeout.connect(self.descartarPropuesta)
         self._pauta = None
         self._expresion_seria = False
         self._pausa_expresion = QTimer(self, interval=1800, singleShot=True)
@@ -153,6 +164,7 @@ class Ventana(QObject):
         if not self.motor.rootObjects():
             raise RuntimeError('No se pudo cargar la interfaz de RemIA')
         self.raiz = self.motor.rootObjects()[0]
+        self._configurar_iniciativa()
         if sys.platform == 'win32' and self.cfg['gaming']['activado']:
             self._iniciar_gaming_si_disponible()
         threading.Thread(target=self.comprobar_conexion, daemon=True).start()
@@ -310,6 +322,7 @@ class Ventana(QObject):
         return ''
 
     def _cambio_gaming(self):
+        self.descartarPropuesta()
         perfil = self.gaming.perfil
         sesion = (perfil['exe'], self.gaming.sesiones.inicio) if perfil else None
         if sesion != self._sesion_gaming:
@@ -541,6 +554,7 @@ class Ventana(QObject):
             self.cargar_avatar()
         if cambia_mascota:
             mascota.update(ajustes)
+            self._configurar_iniciativa()
             if self.mascota is not None:
                 self.mascota.actualizar_opciones()
             self._vestuario.revisar()
@@ -616,6 +630,9 @@ class Ventana(QObject):
 
     @Slot(str, str)
     def mostrar_estado(self, texto, fase='lista'):
+        if fase != self._fase:
+            self._ultima_interaccion = time.monotonic()
+            self.descartarPropuesta()
         self._estado, self._fase = texto, fase
         self.eventos.publicar('fase', fase=fase)
         self.estadoCambiado.emit()
@@ -627,6 +644,52 @@ class Ventana(QObject):
     @Property('QVariantMap', notify=personajeCambiado)
     def opcionesPersonaje(self):
         return dict(self.cfg['personaje'])
+
+    @Property(str, notify=propuestaCambiada)
+    def propuesta(self):
+        return self._propuesta
+
+    @Slot()
+    def descartarPropuesta(self):
+        if self._propuesta:
+            self._propuesta = ''
+            self._ocultar_propuesta.stop()
+            self.propuestaCambiada.emit()
+
+    @Slot(bool)
+    def editarBorrador(self, presente):
+        self._borrador = presente
+        self._ultima_interaccion = time.monotonic()
+        self.descartarPropuesta()
+
+    def _configurar_iniciativa(self):
+        self.descartarPropuesta()
+        self._iniciativa_timer.stop()
+        opciones = self.cfg['personaje']
+        mascota = self.cfg['mascota']
+        minutos = {'frecuente': 3, 'normal': 10, 'espaciada': 25}.get(mascota['frecuencia_interacciones'])
+        if opciones['iniciativa'] and not opciones['silencio'] and minutos and mascota['modo'] == 'normal':
+            self._ultima_interaccion = time.monotonic()
+            self._iniciativa_timer.start(minutos * 60000)
+
+    def _proponer(self):
+        if (not self._iniciativa_timer.isActive() or self.cerrando or self._borrador or self.ocupada
+                or self.manos or self.hablando or self._fase != 'lista' or self.contextoSerio
+                or self.gamingRender or self.confirmacion or self._captura or self.hablante.esperando()
+                or self.iniciativa.sin_respuesta or self._rendimiento.suspendido
+                or time.monotonic() - self._ultima_interaccion < self._iniciativa_timer.interval() / 1000 - 1):
+            return
+        centro = self.raiz.isActive() and self.raiz.property('admitePropuesta')
+        escritorio = self.mascota and self.mascota._disponible() and self.cfg['mascota']['bocadillos']
+        if not centro and not escritorio:
+            return
+        datos = self.ambiente.leer(self.cfg['personaje'])
+        datos['sesion_s'] = int(time.monotonic() - self._inicio_sesion)
+        texto = self.iniciativa.elegir(self.personaje, datos)
+        if texto:
+            self._propuesta = texto
+            self.propuestaCambiada.emit()
+            self._ocultar_propuesta.start()
 
     @Slot(str, result=bool)
     def tocarPersonaje(self, zona):
@@ -653,6 +716,7 @@ class Ventana(QObject):
             self.mostrar_estado(str(error), 'aviso')
             return
         self.cfg['personaje'] = nueva
+        self._configurar_iniciativa()
         self.personajeCambiado.emit()
 
     @Slot(str)
@@ -668,6 +732,10 @@ class Ventana(QObject):
         return True
 
     def iniciar_turno(self, texto):
+        propuesta = self.iniciativa.ultima if self.iniciativa.sin_respuesta else ''
+        self.descartarPropuesta()
+        self.iniciativa.sin_respuesta = False
+        self._ultima_interaccion = time.monotonic()
         if self.gaming and self.gaming.perfiles:
             self.gaming.comprobar()
         perfil = self.gaming.perfil if self.gaming else None
@@ -756,7 +824,8 @@ class Ventana(QObject):
                 else:
                     with self._llm_gaming, self._contexto_gaming(perfil, sesion):
                         resultado = self.cerebro.responder(texto, al_texto=texto_recibido, confirmar=confirmar,
-                                                           cancelacion=cancelacion, markdown=True)
+                                                           cancelacion=cancelacion, markdown=True,
+                                                           propuesta=propuesta if not perfil and host_local(self.cfg['ollama']['host']) else '')
                 if resultado.get('error') and not cancelacion.cancelada:
                     error = str(resultado['error'])
                 if not cancelacion.cancelada and 'metricas' in resultado:
@@ -895,6 +964,7 @@ class Ventana(QObject):
 
     @Slot()
     def cancelar(self):
+        self.descartarPropuesta()
         self.manos = False
         self.espera_voz.stop()
         if self.cancelacion:
@@ -989,6 +1059,8 @@ class Ventana(QObject):
             return False
         if not self.cerrando:
             self.cerrando = True
+            self._iniciativa_timer.stop()
+            self.descartarPropuesta()
             self.manos = False
             self.espera_voz.stop()
             self._reposo_gaming.stop()

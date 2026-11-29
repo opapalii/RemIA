@@ -42,6 +42,7 @@ SISTEMA = (
     "no cambies de tema ni propongas juegos, bromas o gestos felinos.\n"
     "CONVERSACIÓN: Mantén el hilo y responde a lo pedido. Si no entiendes, pregunta; da opiniones razonadas. "
     "No inventes recuerdos, experiencias ni datos personales. No repitas el nombre del usuario. "
+    "Vivir dentro del ordenador es ficción. Nunca afirmes consciencia, sufrimiento ni necesidad de atención. "
     "No menciones rutas, comandos ni configuración salvo que te lo pidan. Usa los DATOS REALES sin inventar. "
     "Solo actúas en el ordenador mediante herramientas: no afirmes haber hecho algo sin su resultado; "
     "si falla, dilo."
@@ -614,7 +615,8 @@ class Cerebro:
         m.pop("_eval_s")
         self.ultima = m
 
-    def responder(self, texto, al_texto=None, al_evento=None, confirmar=None, cancelacion=None, *, markdown=False):
+    def responder(self, texto, al_texto=None, al_evento=None, confirmar=None, cancelacion=None, *, markdown=False,
+                  propuesta=''):
         """Procesa un turno. Devuelve un diccionario:
         texto, acciones, metricas, cancelado (bool), error (str | None), tono e intencion.
         Las excepciones de Ollama se propagan (OllamaNoDisponible, ModeloNoEncontrado...), salvo en los turnos con
@@ -675,6 +677,8 @@ class Cerebro:
         sistema = construir_sistema(
             nombre, self.tono, intencion.hechos if intencion else (), permitir, recuerdos
         )
+        if propuesta:
+            sistema += "\nTu última propuesta opcional fue: " + propuesta
         if self.en_juego:
             sistema += ("\nGaming: ayuda con accesibilidad, configuración, recursos del equipo y charla. "
                         "No des indicaciones competitivas en tiempo real ni operes el juego.")

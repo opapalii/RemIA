@@ -51,7 +51,7 @@ Window {
             id: respuesta
             width: parent.width - 18
             anchors.centerIn: parent
-            text: mascota.control.bocadillo
+            text: mascota.rem.propuesta || mascota.control.bocadillo
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             maximumLineCount: 3
@@ -93,6 +93,7 @@ Window {
             if (evento.button === Qt.RightButton)
                 mascota.control.menu()
             else if (!arrastrando) {
+                if (mascota.rem.propuesta) { mascota.rem.descartarPropuesta(); return }
                 mascota.rem.rendimiento.despertar()
                 if (live.item) live.item.tocar(evento.x, evento.y)
             }

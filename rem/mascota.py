@@ -111,7 +111,7 @@ class Mascota(QObject):
 
     @Property(bool, notify=cambiado)
     def espontanea(self):
-        return self.comportamiento.reacciones
+        return self.comportamiento.reacciones and not self.rem.cfg['personaje']['silencio']
 
     @Property(str, notify=cambiado)
     def estado(self):
@@ -203,6 +203,8 @@ class Mascota(QObject):
 
     def cambiar(self, clave, valor):
         self.opciones[clave] = valor
+        if clave in ('modo', 'frecuencia_interacciones'):
+            self.rem._configurar_iniciativa()
         if clave == 'activa' and valor:
             self.rem.mascotaCambiada.emit()
         self.actualizar_opciones()
@@ -223,6 +225,7 @@ class Mascota(QObject):
 
     def _disponible(self):
         return (self.activa and self.ventana.isVisible() and not self._pausada
+                and not self.rem.cfg['personaje']['silencio']
                 and not self.rem.contextoSerio
                 and not self.rem.rendimiento.suspendido
                 and self._arrastre is None and not self._caminando and
@@ -433,8 +436,10 @@ class Mascota(QObject):
         elif not self._caminando:
             self._acotar()
         disponible = self._disponible()
-        if self.comportamiento.reacciones:
+        if self.comportamiento.reacciones and self.rem.cfg['personaje']['ventana_activa']:
             self._emitir_gesto(self.comportamiento.ventana(self.escritorio.primer_plano(), disponible))
+        else:
+            self.comportamiento.frente = None
         accion = self.comportamiento.siguiente(disponible, self._apoyo is None and self.opciones['paseo'])
         if accion == 'paseo':
             distancia = random.choice((80, 120, 160))
