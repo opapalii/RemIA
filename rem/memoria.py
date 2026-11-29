@@ -5,7 +5,10 @@ solo persiste datos que el llamador proporciona explícitamente.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
+from threading import RLock
+import hashlib
 import re
 import sqlite3
 from typing import List, Optional, Sequence
@@ -83,7 +86,17 @@ def _ahora() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _parece_sensible(clave: str, valor: str) -> bool:
+def clave_explicita(contenido: str) -> str:
+    normalizado = " ".join(contenido.casefold().split()).rstrip(".!")
+    atributo = re.fullmatch(r"mi ([\w -]{1,60}? favorit[oa]) es .+", normalizado)
+    if atributo:
+        return "dato:" + atributo.group(1)
+    if re.fullmatch(r"vivo en [\w -]+", normalizado):
+        return "dato:residencia"
+    return "hecho:" + hashlib.sha256(normalizado.encode("utf-8")).hexdigest()
+
+
+def parece_sensible(clave: str, valor: str) -> bool:
     texto = f"{clave} {valor}".lower()
     return (
         any(patron.search(texto) for patron in _PATRONES_CLAVE_SENSIBLE)
@@ -121,19 +134,30 @@ def _fila_resumen(fila: sqlite3.Row) -> Resumen:
     )
 
 
+def _serializar(operacion):
+    """Una transacción completa por turno, incluso si la consola cancela o cierra."""
+    @wraps(operacion)
+    def ejecutar(self, *args, **kwargs):
+        with self._lock:
+            return operacion(self, *args, **kwargs)
+    return ejecutar
+
+
 class SQLiteMemoryService:
     """Servicio de memoria local, explícito y persistente."""
 
     def __init__(self, ruta: str) -> None:
+        self._lock = RLock()
         self.ruta = str(Path(ruta)) if ruta != ":memory:" else ruta
         self._conexion: Optional[sqlite3.Connection] = None
         try:
             if self.ruta != ":memory:":
                 Path(self.ruta).parent.mkdir(parents=True, exist_ok=True)
-            self._conexion = sqlite3.connect(self.ruta)
+            self._conexion = sqlite3.connect(self.ruta, check_same_thread=False)
             self._conexion.row_factory = sqlite3.Row
             self._conexion.execute("PRAGMA foreign_keys = ON")
             self._crear_esquema()
+            self._migrar_claves_explicitas()
         except (OSError, sqlite3.Error) as error:
             try:
                 self.close()
@@ -198,6 +222,32 @@ class SQLiteMemoryService:
         )
         conexion.commit()
 
+    def _migrar_claves_explicitas(self):
+        """Conserva las filas antiguas y usa el dato más reciente de cada clave."""
+        conexion = self._conexion_activa()
+        if conexion.execute("PRAGMA user_version").fetchone()[0] != 0:
+            return
+        with conexion:
+            conexion.execute("BEGIN IMMEDIATE")
+            filas = conexion.execute(
+                "SELECT id, key, value FROM memories WHERE active = 1 AND kind = 'explicit' "
+                "AND source = 'user' AND category = 'explicit' AND length(key) = 64 "
+                "ORDER BY updated_at DESC, id DESC"
+            ).fetchall()
+            vistas = set()
+            for fila in filas:
+                if hashlib.sha256(fila["value"].encode("utf-8")).hexdigest() != fila["key"]:
+                    continue
+                clave = clave_explicita(fila["value"])
+                if clave in vistas:
+                    conexion.execute("UPDATE memories SET active = 0 WHERE id = ?", (fila["id"],))
+                else:
+                    cursor = conexion.execute("UPDATE OR IGNORE memories SET key = ? WHERE id = ?",
+                                              (clave, fila["id"]))
+                    if cursor.rowcount:
+                        vistas.add(clave)
+            conexion.execute("PRAGMA user_version = 1")
+
     @staticmethod
     def _texto(nombre: str, valor: str, maximo: int) -> str:
         if not isinstance(valor, str) or not valor.strip():
@@ -222,12 +272,13 @@ class SQLiteMemoryService:
             raise MemoriaDatoInvalidoError("La importancia debe ser un entero entre 1 y 5.")
         if not isinstance(confianza, (int, float)) or isinstance(confianza, bool) or not 0 <= confianza <= 1:
             raise MemoriaDatoInvalidoError("La confianza debe estar entre 0 y 1.")
-        if _parece_sensible(clave, valor) or _parece_sensible(categoria, origen):
+        if parece_sensible(clave, valor) or parece_sensible(categoria, origen):
             raise MemoriaSensibleError(
                 "El recuerdo parece contener información sensible; no se ha guardado."
             )
         return clave, valor, categoria, origen, importancia, float(confianza)
 
+    @_serializar
     def guardar_recuerdo(
         self, clave: str, valor: str, *, tipo: str = "explicit",
         categoria: str = "general", origen: str = "user",
@@ -241,7 +292,7 @@ class SQLiteMemoryService:
         conexion = self._conexion_activa()
         ahora = _ahora()
         try:
-            cursor = conexion.execute(
+            conexion.execute(
                 """
                 INSERT INTO memories
                     (kind, key, value, category, source, importance, confidence,
@@ -258,10 +309,11 @@ class SQLiteMemoryService:
                 """,
                 (tipo, datos[0], datos[1], datos[2], datos[3], datos[4], datos[5], ahora, ahora),
             )
-            conexion.commit()
-            return int(cursor.lastrowid or conexion.execute(
+            identificador = int(conexion.execute(
                 "SELECT id FROM memories WHERE kind = ? AND key = ?", (tipo, datos[0])
             ).fetchone()["id"])
+            conexion.commit()
+            return identificador
         except sqlite3.Error as error:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo guardar el recuerdo: {error}") from error
@@ -269,6 +321,7 @@ class SQLiteMemoryService:
     def recordar(self, clave: str, valor: str) -> None:
         self.guardar_recuerdo(clave, valor)
 
+    @_serializar
     def recuperar(self, clave: str) -> Optional[str]:
         self._texto("La clave", clave, _MAX_CLAVE)
         conexion = self._conexion_activa()
@@ -286,6 +339,7 @@ class SQLiteMemoryService:
         except sqlite3.Error as error:
             raise MemoriaBaseDatosError(f"No se pudo recuperar el recuerdo: {error}") from error
 
+    @_serializar
     def listar_recuerdos(
         self, *, tipo: Optional[str] = None, incluir_inactivos: bool = False
     ) -> List[Recuerdo]:
@@ -307,6 +361,7 @@ class SQLiteMemoryService:
         except sqlite3.Error as error:
             raise MemoriaBaseDatosError(f"No se pudieron listar los recuerdos: {error}") from error
 
+    @_serializar
     def buscar_recuerdos(
         self, consulta: str, *, limite: int = 5,
         categorias: Optional[Sequence[str]] = None,
@@ -317,8 +372,10 @@ class SQLiteMemoryService:
         if categorias is not None and any(not isinstance(categoria, str) for categoria in categorias):
             raise MemoriaDatoInvalidoError("Las categorías deben ser texto.")
         conexion = self._conexion_activa()
-        termino = f"%{consulta}%"
-        condiciones = ["active = 1", "(key LIKE ? OR value LIKE ? OR category LIKE ?)"]
+        literal = consulta.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        termino = f"%{literal}%"
+        condiciones = ["active = 1",
+                       "(key LIKE ? ESCAPE '!' OR value LIKE ? ESCAPE '!' OR category LIKE ? ESCAPE '!')"]
         parametros = [termino, termino, termino]
         if categorias:
             marcadores = ", ".join("?" for _ in categorias)
@@ -339,6 +396,7 @@ class SQLiteMemoryService:
         except sqlite3.Error as error:
             raise MemoriaBaseDatosError(f"No se pudieron buscar recuerdos: {error}") from error
 
+    @_serializar
     def actualizar_recuerdo(
         self, identificador: int, *, valor: Optional[str] = None,
         categoria: Optional[str] = None, importancia: Optional[int] = None,
@@ -361,7 +419,7 @@ class SQLiteMemoryService:
             cambios["confidence"] = float(confianza)
         if not cambios:
             raise MemoriaDatoInvalidoError("Debe indicarse al menos un campo para actualizar.")
-        if "category" in cambios and _parece_sensible("", cambios["category"]):
+        if "category" in cambios and parece_sensible("", cambios["category"]):
             raise MemoriaSensibleError(
                 "La nueva categoría parece contener información sensible."
             )
@@ -370,12 +428,16 @@ class SQLiteMemoryService:
         try:
             if "value" in cambios:
                 fila = conexion.execute(
-                    "SELECT key FROM memories WHERE id = ?", (identificador,)
+                    "SELECT key, category, source FROM memories WHERE id = ?", (identificador,)
                 ).fetchone()
-                if fila is not None and _parece_sensible(fila["key"], cambios["value"]):
+                if fila is not None and parece_sensible(fila["key"], cambios["value"]):
                     raise MemoriaSensibleError(
                         "El nuevo valor parece contener información sensible."
                     )
+                if fila is not None and fila["category"] == "explicit" and fila["source"] == "user":
+                    nueva = clave_explicita(cambios["value"])
+                    if fila["key"].startswith("hecho:") or (fila["key"].startswith("dato:") and nueva.startswith("dato:")):
+                        cambios["key"] = nueva
             asignaciones = ", ".join(f"{campo} = ?" for campo in cambios)
             parametros = list(cambios.values()) + [identificador]
             cursor = conexion.execute(
@@ -388,6 +450,7 @@ class SQLiteMemoryService:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo actualizar el recuerdo: {error}") from error
 
+    @_serializar
     def eliminar_recuerdo(self, identificador: int) -> bool:
         if not isinstance(identificador, int) or isinstance(identificador, bool):
             raise MemoriaDatoInvalidoError("El identificador debe ser un entero.")
@@ -400,6 +463,7 @@ class SQLiteMemoryService:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo eliminar el recuerdo: {error}") from error
 
+    @_serializar
     def eliminar_todos_recuerdos(self) -> int:
         conexion = self._conexion_activa()
         try:
@@ -413,6 +477,7 @@ class SQLiteMemoryService:
                 f"No se pudieron eliminar todos los recuerdos: {error}"
             ) from error
 
+    @_serializar
     def olvidar(self, clave: str) -> bool:
         clave = self._texto("La clave", clave, _MAX_CLAVE)
         conexion = self._conexion_activa()
@@ -424,6 +489,7 @@ class SQLiteMemoryService:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo olvidar el recuerdo: {error}") from error
 
+    @_serializar
     def guardar_resumen(
         self, sesion_id: str, resumen: str, *, inicio: str, fin: str,
         mensajes: int = 0, importancia: int = 2,
@@ -436,7 +502,7 @@ class SQLiteMemoryService:
             raise MemoriaDatoInvalidoError("El número de mensajes no puede ser negativo.")
         if not isinstance(importancia, int) or isinstance(importancia, bool) or not 1 <= importancia <= 5:
             raise MemoriaDatoInvalidoError("La importancia debe ser un entero entre 1 y 5.")
-        if _parece_sensible(sesion_id, resumen):
+        if parece_sensible(sesion_id, resumen):
             raise MemoriaSensibleError(
                 "El resumen parece contener información sensible; no se ha guardado."
             )
@@ -458,6 +524,7 @@ class SQLiteMemoryService:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo guardar el resumen: {error}") from error
 
+    @_serializar
     def listar_resumenes(self, *, sesion_id: Optional[str] = None) -> List[Resumen]:
         conexion = self._conexion_activa()
         try:
@@ -477,6 +544,7 @@ class SQLiteMemoryService:
         except sqlite3.Error as error:
             raise MemoriaBaseDatosError(f"No se pudieron listar los resúmenes: {error}") from error
 
+    @_serializar
     def buscar_resumenes(self, consulta: str = "", *, limite: int = 3) -> List[Resumen]:
         if not isinstance(consulta, str) or len(consulta) > _MAX_RESUMEN:
             raise MemoriaDatoInvalidoError("La consulta de resumen no es válida.")
@@ -503,6 +571,7 @@ class SQLiteMemoryService:
         except sqlite3.Error as error:
             raise MemoriaBaseDatosError(f"No se pudieron buscar resúmenes: {error}") from error
 
+    @_serializar
     def eliminar_resumen(self, identificador: int) -> bool:
         if not isinstance(identificador, int) or isinstance(identificador, bool):
             raise MemoriaDatoInvalidoError("El identificador debe ser un entero.")
@@ -517,6 +586,7 @@ class SQLiteMemoryService:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo eliminar el resumen: {error}") from error
 
+    @_serializar
     def close(self) -> None:
         if self._conexion is not None:
             try:

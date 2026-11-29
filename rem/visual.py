@@ -1,0 +1,126 @@
+"""Modelo del chat y envolvente de voz para Qt Quick."""
+
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QTimer
+from PySide6.QtGui import QTextCursor, QTextDocument, QTextFormat
+
+
+def markdown(texto):
+    documento = QTextDocument()
+    documento.setMarkdown(texto, QTextDocument.MarkdownFeature.MarkdownDialectGitHub
+                          | QTextDocument.MarkdownFeature.MarkdownNoHTML)
+    imagenes = []
+    bloque = documento.firstBlock()
+    while bloque.isValid():
+        for iterador in bloque:
+            fragmento = iterador.fragment()
+            formato = fragmento.charFormat()
+            if formato.isImageFormat():
+                alt = formato.stringProperty(QTextFormat.Property.ImageAltText)
+                imagenes.append((fragmento.position(), fragmento.length(), alt or '[Imagen]'))
+        bloque = bloque.next()
+    for inicio, longitud, alt in reversed(imagenes):
+        cursor = QTextCursor(documento)
+        cursor.setPosition(inicio)
+        cursor.setPosition(inicio + longitud, QTextCursor.MoveMode.KeepAnchor)
+        cursor.insertText(alt, QTextFormat(QTextFormat.FormatType.CharFormat).toCharFormat())
+    html = documento.toHtml()
+    return html[html.index('>', html.index('<body')) + 1:html.index('</body>')]
+
+
+class Conversacion(QAbstractListModel):
+    roles = {257: b'autor', 258: b'mensaje', 259: b'formato'}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.filas = []
+        self.actual = None
+        self.pendiente = ''
+        self.timer = QTimer(self, interval=42, singleShot=True)
+        self.timer.timeout.connect(self.volcar)
+
+    def roleNames(self):
+        return self.roles
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.filas)
+
+    def data(self, index, role):
+        if index.isValid() and role in self.roles:
+            return self.filas[index.row()][role - 257]
+        return None
+
+    def agregar(self, autor, texto, formato=''):
+        fila = len(self.filas)
+        self.beginInsertRows(QModelIndex(), fila, fila)
+        self.filas.append((autor, texto, formato))
+        self.endInsertRows()
+        return fila
+
+    def iniciar_turno(self, texto):
+        self.terminar()
+        self.agregar('Tú', texto)
+
+    def insertar(self, texto):
+        self.pendiente += texto
+        if self.actual is None:
+            self.volcar()
+        elif not self.timer.isActive():
+            self.timer.start()
+
+    def volcar(self):
+        texto, self.pendiente = self.pendiente, ''
+        if not texto:
+            return
+        if self.actual is None:
+            self.actual = self.agregar('RemIA', texto)
+        else:
+            self.actualizar(self.filas[self.actual][1] + texto)
+
+    def actualizar(self, texto, formato=''):
+        self.filas[self.actual] = ('RemIA', texto, formato)
+        indice = self.index(self.actual, 0)
+        self.dataChanged.emit(indice, indice, [258, 259])
+
+    def terminar(self):
+        self.timer.stop()
+        self.volcar()
+        if self.actual is not None:
+            texto = self.filas[self.actual][1]
+            self.actualizar(texto, markdown(texto))
+            self.actual = None
+
+
+class Envolvente:
+    def __init__(self, reloj, al_cambiar, parent):
+        self.reloj = reloj
+        self.al_cambiar = al_cambiar
+        self.nivel = 0.
+        self.activa = False
+        self.timer = QTimer(parent, interval=40)
+        self.timer.timeout.connect(self.actualizar_nivel)
+
+    def evento(self, evento):
+        if evento.get('tipo') == 'inicio':
+            self.muestras = evento.get('envolvente') or []
+            self.paso = max(evento.get('paso_s', .02), .001)
+            self.inicio = evento.get('t0', self.reloj())
+            self.nivel = 0.
+            self.activa = True
+            if self.muestras:
+                self.timer.start()
+            else:
+                self.timer.stop()
+        elif evento.get('tipo') in ('fin', 'silencio'):
+            self.activa = False
+            self.timer.stop()
+            self.nivel = 0.
+        self.al_cambiar()
+
+    def actualizar_nivel(self):
+        indice = int(max(0, self.reloj() - self.inicio) / self.paso)
+        if indice >= len(self.muestras):
+            self.timer.stop()
+            self.nivel = 0.
+        else:
+            self.nivel += (self.muestras[indice] - self.nivel) * .65
+        self.al_cambiar()

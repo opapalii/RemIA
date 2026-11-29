@@ -1,7 +1,12 @@
 __pycache__/
+/datos/gaming/
+/datos/vestuario_cache/
 *.py[cod]
 .pytest_cache/
 .venv/
 venv/
 
 datos/config.json
+datos/*.sqlite3
+datos/*.sqlite3-*
+datos/sesion.log

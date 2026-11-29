@@ -19,6 +19,7 @@ from pathlib import Path
 from .estilo import limpiar_para_voz, trocear_para_voz
 
 TRABAJADOR = Path(__file__).with_name("trabajador_tts.py")
+TRABAJADOR_KOKORO = Path(__file__).with_name("trabajador_kokoro.py")
 
 
 class ErrorHabla(Exception):
@@ -57,12 +58,17 @@ class MotorChatterbox:
         self.proc, self.dispositivo, self.aviso, self._idp = None, "", "", 0
         self._stderr = None
         self._msgs, self._lock = queue.Queue(), threading.Lock()
-        self.log = self.raiz / "datos" / "tts.log"
+        self._proceso_lock = threading.RLock()
+        datos = Path(os.environ["REMIA_DATOS"]) if os.environ.get("REMIA_DATOS") else self.raiz / "datos"
+        self.log = datos / "tts.log"
 
     def comando(self):
         if self._comando is not None:
             return list(self._comando)
         c = self.cfg
+        if c.get("proveedor", "chatterbox") == "kokoro":
+            return [os.path.expanduser(c["python_kokoro"]), str(TRABAJADOR_KOKORO),
+                    "--rubberband", os.path.expanduser(c.get("kokoro_rubberband", "rubberband"))]
         cmd = [os.path.expanduser(c["python"]), str(TRABAJADOR), "--codigo", os.path.expanduser(c["codigo"]),
                "--dispositivo", c.get("dispositivo", "auto")]
         if c.get("referencia"):
@@ -73,6 +79,14 @@ class MotorChatterbox:
         if self._comando is not None:
             return []
         faltan = []
+        proveedor = self.cfg.get("proveedor", "chatterbox")
+        if proveedor not in ("chatterbox", "kokoro"):
+            return [f"proveedor TTS desconocido ({proveedor})"]
+        if proveedor == "kokoro":
+            ruta = self.cfg.get("python_kokoro", "")
+            if not ruta or not Path(os.path.expanduser(ruta)).is_file():
+                faltan.append(f"el Python del entorno de Kokoro ({ruta})")
+            return faltan
         if not Path(os.path.expanduser(self.cfg["python"])).exists():
             faltan.append(f"el Python del entorno de Chatterbox ({self.cfg['python']})")
         if not Path(os.path.expanduser(self.cfg["codigo"])).is_dir():
@@ -87,23 +101,47 @@ class MotorChatterbox:
     def vivo(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def _leer(self, proc):
-        for linea in proc.stdout:
-            try:
-                self._msgs.put(json.loads(linea))
-            except ValueError:
-                pass
-        self._msgs.put({"tipo": "fin_proceso"})
+    def _leer(self, proc, mensajes):
+        try:
+            for linea in proc.stdout:
+                try:
+                    mensajes.put(json.loads(linea))
+                except ValueError:
+                    pass
+        except (OSError, ValueError):
+            pass
+        finally:
+            mensajes.put({"tipo": "fin_proceso"})
 
     def iniciar(self, espera_s=3600):
         """Arranca el proceso y espera a que cargue el modelo (la primera vez descarga ~10 GB)."""
+        with self._proceso_lock:
+            proc, mensajes = self._arrancar()
+        fin = time.monotonic() + espera_s
+        while time.monotonic() < fin:
+            try:
+                m = mensajes.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if m.get("tipo") == "listo" and self.proc is proc:
+                self.dispositivo, self.aviso = m.get("dispositivo", ""), m.get("aviso", "")
+                return m
+            if m.get("tipo") in ("error", "fin_proceso") or self.proc is not proc:
+                self.cerrar(esperado=proc)
+                raise ErrorHabla(m.get("error") or f"El proceso de voz se cerró al arrancar (mira {self.log}).")
+        self.cerrar(proc)
+        raise ErrorHabla("El modelo de voz tarda demasiado en cargar.")
+
+    def _arrancar(self):
         self.cerrar()
         self._msgs = queue.Queue()
-        try:
-            self.log.parent.mkdir(parents=True, exist_ok=True)
-            err = open(self.log, "w", encoding="utf-8")
-        except OSError:
-            err = subprocess.DEVNULL
+        err = subprocess.DEVNULL
+        if not os.environ.get("REMIA_DIAGNOSTICO"):
+            try:
+                self.log.parent.mkdir(parents=True, exist_ok=True)
+                err = open(self.log, "w", encoding="utf-8")
+            except OSError:
+                pass
         try:
             self.proc = subprocess.Popen(self.comando(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                          text=True, encoding="utf-8", bufsize=1,
@@ -113,40 +151,35 @@ class MotorChatterbox:
                 err.close()
             raise ErrorHabla(f"No he podido arrancar el proceso de voz: {e}") from e
         self._stderr = err if err is not subprocess.DEVNULL else None
-        threading.Thread(target=self._leer, args=(self.proc,), daemon=True).start()
-        fin = time.monotonic() + espera_s
-        while time.monotonic() < fin:
-            try:
-                m = self._msgs.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            if m.get("tipo") == "listo":
-                self.dispositivo, self.aviso = m.get("dispositivo", ""), m.get("aviso", "")
-                return m
-            if m.get("tipo") in ("error", "fin_proceso"):
-                self.cerrar()
-                raise ErrorHabla(m.get("error") or f"El proceso de voz se cerró al arrancar (mira {self.log}).")
-        self.cerrar()
-        raise ErrorHabla("El modelo de voz tarda demasiado en cargar.")
+        threading.Thread(target=self._leer, args=(self.proc, self._msgs), daemon=True).start()
+        return self.proc, self._msgs
 
-    def generar(self, texto):
+    def generar(self, texto, pauta=None):
         """Devuelve (ruta_wav, duracion_s, generar_s)."""
         with self._lock:
-            if not self.vivo:
+            proc, mensajes = self.proc, self._msgs
+            if proc is None or proc.poll() is not None:
                 raise ErrorHabla("El proceso de voz no está en marcha.")
             self._idp += 1
             c = self.cfg
             pet = {"id": self._idp, "texto": texto, "exageracion": c.get("exageracion", 0.5),
                    "temperatura": c.get("temperatura", 0.8), "cfg_weight": c.get("cfg_weight", 0.5)}
+            if c.get("proveedor", "chatterbox") == "kokoro":
+                pitch, velocidad = c.get("kokoro_pitch", 0.0), c.get("kokoro_velocidad", 1.0)
+                if pauta:
+                    pitch = max(-12, min(12, pitch + pauta.pitch))
+                    velocidad = max(.5, min(2, velocidad * (1 + pauta.velocidad)))
+                    pet["pausa_ms"] = pauta.pausa_ms
+                pet.update(pitch=pitch, velocidad=velocidad)
             try:
-                self.proc.stdin.write(json.dumps(pet, ensure_ascii=False) + "\n")
-                self.proc.stdin.flush()
-            except OSError as e:
+                proc.stdin.write(json.dumps(pet, ensure_ascii=False) + "\n")
+                proc.stdin.flush()
+            except (OSError, ValueError) as e:
                 raise ErrorHabla("Se ha cerrado el proceso de voz.") from e
             fin = time.monotonic() + float(c.get("timeout_s", 120))
             while time.monotonic() < fin:
                 try:
-                    m = self._msgs.get(timeout=0.2)
+                    m = mensajes.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 if m.get("tipo") == "fin_proceso":
@@ -157,10 +190,15 @@ class MotorChatterbox:
                     raise ErrorHabla(m.get("error", "error desconocido"))
                 if m.get("tipo") == "audio":
                     return m["ruta"], float(m.get("duracion_s", 0)), float(m.get("generar_s", 0))
-            self.cerrar()
+            self.cerrar(proc)
             raise ErrorHabla("La voz tarda demasiado en generar; la he reiniciado.")
 
-    def cerrar(self):
+    def cerrar(self, esperado=None):
+        with self._proceso_lock:
+            if esperado is None or self.proc is esperado:
+                self._cerrar_proceso()
+
+    def _cerrar_proceso(self):
         p, self.proc = self.proc, None
         stderr, self._stderr = self._stderr, None
         if p is None:
@@ -174,11 +212,17 @@ class MotorChatterbox:
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
         if p.poll() is None:
-            p.terminate()
+            if os.name == "nt":
+                from .voz.faster import _matar
+
+                _matar(p)
+            else:
+                p.terminate()
             try:
                 p.wait(timeout=3)
             except subprocess.SubprocessError:
                 p.kill()
+                p.wait(timeout=3)
         for stream in (p.stdin, p.stdout, p.stderr):
             try:
                 if stream is not None:
@@ -276,7 +320,9 @@ class Hablante:
         self._epoca, self._pend = 0, 0
         self._texto_q, self._audio_q = queue.Queue(), queue.Queue(maxsize=2)
         self._lock = threading.RLock()
+        self._ciclo = threading.Lock()
         self._hilos_vivos = False
+        self._suspension_pendiente = False
 
     # ---- estado
     @property
@@ -304,10 +350,15 @@ class Hablante:
 
     def detalle(self):
         l = [f"Estado de mi voz: {self.estado}"]
+        proveedor = self.cfg.get("proveedor", "chatterbox")
+        l.append(f"Proveedor: {proveedor}")
         falta = self.motor.que_falta()
         if falta:
             l.append("Me falta: " + "; ".join(falta))
-            l.append(AYUDA_INSTALACION)
+            if proveedor == "kokoro":
+                l.append("Configura salida.python_kokoro con el Python del entorno de Kokoro.")
+            elif proveedor == "chatterbox":
+                l.append(AYUDA_INSTALACION)
         if not self.rep.disponible:
             l.append("No encuentro cómo reproducir sonido (instala pipewire, pulseaudio, alsa-utils o ffmpeg).")
         else:
@@ -325,65 +376,99 @@ class Hablante:
         return l
 
     # ---- encender y apagar
-    def activar(self):
+    def activar(self, precargar=True):
+        with self._ciclo:
+            return self._activar(precargar)
+
+    def _activar(self, precargar):
         with self._lock:
             if self.estado == "no_instalada":
                 return False, "Mi voz todavía no está instalada; escribe /tts para ver los pasos."
             if self.activa and not self.error:
                 return True, "Mi voz ya estaba encendida."
-            self.activa, self._cargando, self.error = True, True, ""
-        threading.Thread(target=self._cargar, daemon=True).start()
-        return True, "He encendido mi voz; la primera vez tarda unos segundos en cargar."
-
-    def _cargar(self):
-        try:
-            self.motor.iniciar()
-        except ErrorHabla as e:
-            with self._lock:
-                self.error, self._cargando = str(e), False
-            return
-        with self._lock:
-            self._cargando = False
-            if not self.activa:      # la apagaron mientras cargaba
-                self.motor.cerrar()
-                return
+            self.activa, self.error = True, ""
             if not self._hilos_vivos:
                 self._hilos_vivos = True
                 for f in (self._generar, self._sonar):
                     threading.Thread(target=f, daemon=True).start()
+        if precargar:
+            self.preparar()
+        return True, "He encendido mi voz; la primera vez tarda unos segundos en cargar."
+
+    def preparar(self):
+        with self._lock:
+            if self.activa and not self._cargando and not self.motor.vivo and not self.error:
+                self._cargando = True
+                self._texto_q.put((self._epoca, None, None, None))
+
+    def suspender(self):
+        """Libera el worker en reposo conservando la salida de voz habilitada."""
+        with self._lock:
+            if self.activa and not self._pend and not self._cargando and self.motor.vivo and not self._suspension_pendiente:
+                self._suspension_pendiente = True
+                self._texto_q.put((self._epoca, None, False, None))
+
+    def _cargar(self, epoca):
+        with self._lock:
+            if epoca != self._epoca or not self.activa:
+                return False
+            self._cargando = True
+        try:
+            self.motor.iniciar()
+        except ErrorHabla as e:
+            with self._lock:
+                if epoca == self._epoca:
+                    self.error = str(e)
+            return False
+        finally:
+            with self._lock:
+                self._cargando = False
+        with self._lock:
+            if not self.activa:
+                self.motor.cerrar()
+                return False
         self.avisar({"tipo": "lista"})
+        return True
 
     def desactivar(self):
-        self.silenciar()
-        with self._lock:
-            estaba = self.activa
-            self.activa, self._cargando, self.error = False, False, ""
-        self.motor.cerrar()
+        with self._ciclo:
+            with self._lock:
+                estaba = self.activa
+                self.activa, self.error = False, ""
+            self.silenciar()
+            self.motor.cerrar()
         return True, "He apagado mi voz." if estaba else "Mi voz ya estaba apagada."
 
     def cerrar(self):
-        self.activa = False
-        self._hilos_vivos = False
-        self.silenciar()
-        self.motor.cerrar()
+        with self._ciclo:
+            with self._lock:
+                if not self._hilos_vivos:
+                    return
+                self.activa = False
+                self._hilos_vivos = False
+            self.silenciar()
+            self._texto_q.put(None)
+            self._audio_q.put(None)
+            self.motor.cerrar()
 
     # ---- hablar
-    def decir(self, texto):
+    def decir(self, texto, pauta=None, turno=None):
         """Encola lo que se pronunciará (sin acciones, emojis ni rutas). No bloquea. True si se encoló algo."""
-        if self.estado not in ("lista", "hablando"):
-            return False
         frases = trocear_para_voz(limpiar_para_voz(texto, self.cfg.get("pronunciar_interjecciones", False)),
                                   int(self.cfg.get("max_caracteres", 220)))
         with self._lock:
+            if self.estado not in ("lista", "hablando", "cargando"):
+                return False
             for f in frases:
                 self._pend += 1
-                self._texto_q.put((self._epoca, f))
+                self._texto_q.put((self._epoca, f, pauta, turno))
         return bool(frases)
 
     def silenciar(self):
         with self._lock:
             self._epoca += 1
             self._pend = 0
+            self._suspension_pendiente = False
             for q in (self._texto_q, self._audio_q):
                 while True:
                     try:
@@ -391,7 +476,10 @@ class Hablante:
                     except queue.Empty:
                         break
                     if q is self._audio_q:
-                        self._borrar(item[2])
+                        if item is not None:
+                            self._borrar(item[2])
+                    elif item and item[1] is None and item[2] is None:
+                        self._cargando = False
         self.rep.parar()
         self.avisar({"tipo": "silencio"})
 
@@ -412,43 +500,65 @@ class Hablante:
         with self._lock:
             if epoca == self._epoca:
                 self._pend = max(0, self._pend - 1)
-            self.error = mensaje
+                self.error = mensaje
 
     def _generar(self):
         while self._hilos_vivos:
-            try:
-                epoca, texto = self._texto_q.get(timeout=0.2)
-            except queue.Empty:
-                continue
+            item = self._texto_q.get()
+            if item is None:
+                break
+            epoca, texto, pauta, turno = item
             if epoca != self._epoca or not self.activa:
                 continue
+            if texto is None and pauta is False:
+                with self._lock:
+                    libre = not self._pend and not self._cargando
+                if libre:
+                    self.motor.cerrar()
+                with self._lock:
+                    self._suspension_pendiente = False
+                continue
+            if self.error or (not self.motor.vivo and not self._cargar(epoca)):
+                if texto is not None:
+                    self._fallo(epoca, self.error)
+                continue
+            if texto is None or epoca != self._epoca or not self.activa:
+                continue
             try:
-                ruta, dur, gen_s = self.motor.generar(texto)
+                if pauta and self.cfg.get("proveedor") == "kokoro":
+                    ruta, dur, gen_s = self.motor.generar(texto, pauta)
+                else:
+                    ruta, dur, gen_s = self.motor.generar(texto)
             except ErrorHabla as e:
                 self._fallo(epoca, str(e))
                 continue
-            while self._hilos_vivos:           # la cola de audio es corta a propósito: se genera un poco por delante
-                if epoca != self._epoca:
-                    self._borrar(ruta)
-                    break
-                try:
-                    self._audio_q.put((epoca, texto, ruta, dur, gen_s), timeout=0.2)
-                    break
-                except queue.Full:
-                    continue
+            while True:
+                with self._lock:
+                    if not self._hilos_vivos or epoca != self._epoca:
+                        self._borrar(ruta)
+                        break
+                    try:
+                        self._audio_q.put_nowait((epoca, texto, ruta, dur, gen_s, pauta, turno))
+                        break
+                    except queue.Full:
+                        pass
+                time.sleep(.025)
 
     def _sonar(self):
         while self._hilos_vivos:
-            try:
-                epoca, texto, ruta, dur, gen_s = self._audio_q.get(timeout=0.2)
-            except queue.Empty:
-                continue
+            item = self._audio_q.get()
+            if item is None:
+                break
+            epoca, texto, ruta, dur, gen_s, pauta, turno = item
             if epoca != self._epoca:
                 self._borrar(ruta)
                 continue
             env, paso = envolvente_rms(ruta)
+            if epoca != self._epoca:
+                self._borrar(ruta)
+                continue
             self.avisar({"tipo": "inicio", "texto": texto, "envolvente": env, "paso_s": paso, "duracion_s": dur,
-                         "t0": time.monotonic()})
+                         "t0": time.monotonic(), "pauta": pauta, "turno": turno})
             ok = self.rep.reproducir(ruta)
             self._borrar(ruta)
             with self._lock:

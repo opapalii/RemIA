@@ -9,8 +9,12 @@ import os
 import tempfile
 from pathlib import Path
 
+from .expresion import PREDETERMINADA as EXPRESION
+
 RAIZ = Path(__file__).resolve().parent.parent
-DIR_DATOS = RAIZ / "datos"
+DIR_DATOS = Path(os.environ["REMIA_DATOS"]).resolve() if os.environ.get("REMIA_DATOS") else RAIZ / "datos"
+RAIZ_RECURSOS = (Path(os.environ["REMIA_RECURSOS"]).resolve()
+                 if os.environ.get("REMIA_RECURSOS") else RAIZ)
 RUTA_CONFIG = DIR_DATOS / "config.json"
 VERSION = 3
 
@@ -26,6 +30,15 @@ _CHATTERBOX_PYTHON, _CHATTERBOX_CODIGO = _rutas_chatterbox()
 
 PREDETERMINADA = {
     "version": VERSION,
+    "avatar": {"modelo": "", "runtime": "", "fps": 30},
+    "vestuario": {"modelos": [], "seleccionado": "", "automatico": False, "por_modo": {}, "horarios": []},
+    "rendimiento": {"perfil": "equilibrado"},
+    "expresion": dict(EXPRESION),
+    "vision": {"ventana": False, "pantalla": False, "imagen": False},
+    "gaming": {"activado": False, "atajo": "Ctrl+Alt+F9", "perfiles": []},
+    "mascota": {"activa": True, "siempre": True, "ancho": 236, "paseo": True,
+                "bocadillos": True, "ahorro": False, "pantalla_completa": True,
+                "modo": "normal", "frecuencia_movimiento": "normal", "frecuencia_interacciones": "normal"},
     "llm": {
         "provider": "ollama",
     },
@@ -41,6 +54,7 @@ PREDETERMINADA = {
         "pensar": False,
         "keep_alive": "30m",
         "timeout_s": 180,
+        "precargar": True,
     },
     "conversacion": {
         "max_mensajes": 8,
@@ -60,8 +74,9 @@ PREDETERMINADA = {
         "recuperar_contexto": True,
     },
     "herramientas": {
-        # Vacío = Documentos, Descargas, Escritorio, Imágenes, Música y Vídeos del usuario.
+        # En Windows, no se busca hasta que el usuario autorice carpetas explícitamente.
         "carpetas_permitidas": [],
+        "permisos": {},
         # Aplicaciones que Rem puede abrir. "" = detectar solo; o una ruta/comando manual.
         "aplicaciones": {"brave": "", "steam": ""},
         # Herramientas que piden confirmación antes de ejecutarse.
@@ -84,6 +99,13 @@ PREDETERMINADA = {
     },
     "salida": {   # voz de Rem (Chatterbox ES-ES en un proceso aparte con su propio Python)
         "activada": False,                              # arrancar con la voz de Rem encendida
+        "precargar": True,
+        "proveedor": "kokoro",                          # kokoro | chatterbox
+        "python_kokoro": str(RAIZ_RECURSOS / ".venv" / "kokoro" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
+        "kokoro_pitch": 4.0,                            # semitonos, 0 conserva la voz original
+        "kokoro_velocidad": 1.1,                        # 1 = velocidad original
+        "kokoro_rubberband": (str(RAIZ_RECURSOS / ".venv" / "rubberband" / "rubberband-4.0.0-gpl-executable-windows" / "rubberband.exe")
+                               if os.name == "nt" else "rubberband"),
         "python": _CHATTERBOX_PYTHON,                   # Python del entorno de Chatterbox
         "codigo": _CHATTERBOX_CODIGO,                   # código de la demo oficial ES-ES
         "dispositivo": "auto",                          # auto (GPU y, si no cabe, CPU) | cuda | cpu
@@ -98,6 +120,9 @@ PREDETERMINADA = {
     "voz": {
         "microfono": "",        # "" = el predeterminado; un número o parte del nombre (mira /micros)
         "idioma": "es",
+        "stt_proveedor": "faster-whisper",  # faster-whisper | whisper.cpp
+        "faster_python": str(RAIZ_RECURSOS / ".venv" / "stt" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
+        "faster_modelo": str(RAIZ_RECURSOS / ".venv" / "stt-modelo" / "base"),
         "umbral": 0,            # 0 = automático (ruido de fondo x 3)
         "silencio_s": 1.0,      # segundos de pausa para dar la frase por terminada
         "espera_voz_s": 8.0,    # máximo esperando a que empieces a hablar

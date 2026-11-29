@@ -1,4 +1,4 @@
 @echo off
 cd /d "%~dp0"
-python -m rem %*
+py -3.15 -m rem %*
 if errorlevel 1 pause

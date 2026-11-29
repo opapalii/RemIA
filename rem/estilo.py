@@ -13,9 +13,14 @@ _FAM = {"nya": r"nya+n?", "miau": r"miau+|miao|meow(?:\s+meow)*", "mrrp": r"mrr+
         "hmph": r"hmph|hmpf|tsk|mou"}
 _RE_MARCA = re.compile(r"\b(?:" + "|".join(f"(?P<{k}>{v})" for k, v in _FAM.items()) + r")\b~*", re.I)
 _RE_ACCION = re.compile(r"\*(?!\*)[^*\n]{2,80}\*")
+_RE_ACCION_MD = re.compile(r"(?<!\*)\*(?![\s*])[^*\n]{2,80}(?<!\s)\*(?!\*)")
 _RE_NEGRITA = re.compile(r"\*\*([^*\n]+)\*\*")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF][\uFE0F\u200d]*")
 _FIN_FRASE = re.compile(r"[.!?…]+[\"»”')\]]*\s+|\n+")
+_FIN_FRASE_MD = re.compile(r"(?<!\d)[.!?…]+[\"»”')\]*_`]*(?:[ \t]+|\n+)|\n+")
+_CERCA = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)")
+_VINETA = re.compile(r"^ {0,3}\*[ \t]")
+_CODIGO_EN_LINEA = re.compile(r"(`+[^`\n]+`+)")
 _BORRAR = "\0"
 _ADJ = ("listo cansado contento preparado seguro ocupado encantado agradecido sorprendido nervioso "
         "emocionado confundido enfadado harto agotado tranquilo despierto dispuesto animado asustado "
@@ -70,11 +75,14 @@ def detectar_tono(texto, anterior="normal", restantes=0):
 class Segmentador:
     """Convierte el texto que llega a trozos en frases completas (sin cortar *acciones*)."""
 
-    def __init__(self):
+    def __init__(self, markdown=False):
         self.buf = ""
+        self.markdown = markdown
 
     def alimentar(self, trozo):
         self.buf += trozo
+        if self.markdown:
+            return self._alimentar_markdown()
         frases = []
         while True:
             fin = next((m.end() for m in _FIN_FRASE.finditer(self.buf)
@@ -85,9 +93,36 @@ class Segmentador:
             self.buf = self.buf[fin:]
         return [f for f in frases if f]
 
+    def _alimentar_markdown(self):
+        trozos = []
+        while self.buf:
+            cerca = _CERCA.match(self.buf)
+            if cerca:
+                cierre = re.search(r"(?m)^ {0,3}" + cerca[1][0] + r"{%d,}[ \t]*(?:\n|$)" % len(cerca[1]),
+                                   self.buf[cerca.end():])
+                if not cierre:
+                    break
+                fin = cerca.end() + cierre.end()
+            else:
+                inicio = _VINETA.match(self.buf)
+                offset = inicio.end() if inicio else 0
+                fin = next((m.end() for m in _FIN_FRASE_MD.finditer(self.buf)
+                            if m[0].endswith("\n") or
+                            (self.buf.count("*", offset, m.end()) % 2 == 0
+                             and self.buf.count("`", offset, m.end()) % 2 == 0)), None)
+                if fin is None:
+                    break
+            trozos.append(self.buf[:fin])
+            self.buf = self.buf[fin:]
+        return trozos
+
     def resto(self):
-        r, self.buf = self.buf.strip(), ""
+        r, self.buf = self.buf if self.markdown else self.buf.strip(), ""
         return r
+
+
+def bloque_codigo(texto):
+    return _CERCA.match(texto) is not None
 
 
 def feminizar(texto):
@@ -138,16 +173,26 @@ class Gobernador:
         self._n = bool(self.nombre_fn() and re.search(re.escape(self.nombre_fn()), texto, re.I))
         self.cerrar_respuesta()
 
-    def frase(self, f):
+    def frase(self, f, markdown=False):
         antes = f
-        f = _RE_NEGRITA.sub(r"\1", f)
-        f = self._nombre(self._emojis(self._acciones(self._marcas(feminizar(f)))))
-        f = _tidy(f)
-        if not re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9]", f):
-            f = ""
+        if markdown:
+            if bloque_codigo(f) or not f.strip():
+                return f
+            izquierda, derecha = len(f) - len(f.lstrip()), len(f.rstrip())
+            partes = _CODIGO_EN_LINEA.split(f[izquierda:derecha])
+            prosa = "".join(p if i % 2 else self._gobernar_prosa(p, markdown)
+                            for i, p in enumerate(partes))
+            f = antes[:izquierda] + prosa + antes[derecha:]
+        else:
+            f = _tidy(self._gobernar_prosa(_RE_NEGRITA.sub(r"\1", f), markdown))
+            if not re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9]", f):
+                f = ""
         if f != antes:
             self.correcciones += 1
         return f
+
+    def _gobernar_prosa(self, f, markdown):
+        return self._nombre(self._emojis(self._acciones(self._marcas(feminizar(f)), markdown)))
 
     def _marcas(self, f):
         en_frase = {"hay": False}
@@ -169,13 +214,13 @@ class Gobernador:
         f = re.sub(rf"\s*,?\s*(?:[¡!]\s*)?{_BORRAR}", "", f)
         return _mayuscula_inicial(f) if inicio else f
 
-    def _acciones(self, f):
+    def _acciones(self, f, markdown=False):
         def sust(m):
             if self._na < self.max_acc and not self.accion_prev:
                 self._na += 1
                 return m.group(0)
             return ""
-        return _RE_ACCION.sub(sust, f)
+        return (_RE_ACCION_MD if markdown else _RE_ACCION).sub(sust, f)
 
     def _emojis(self, f):
         en_frase = {"n": 0}

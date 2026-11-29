@@ -117,6 +117,12 @@ class Cliente:
     def version(self):
         return self._json("/api/version").get("version", "?")
 
+    def informacion(self, modelo):
+        return self._json("/api/show", {"model": modelo})
+
+    def residentes(self):
+        return self._json("/api/ps", espera=3).get("models", [])
+
     def modelos(self):
         return [m.get("name", "") for m in self._json("/api/tags").get("models", [])]
 

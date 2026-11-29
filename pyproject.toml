@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remia"
-version = "0.5.1"
+version = "1.0.0rc1"
 description = "Asistente personal local para escritorio con conversación, herramientas y voz"
 readme = "LEEME.txt"
 requires-python = ">=3.9"
@@ -12,10 +12,15 @@ dependencies = []
 
 [project.optional-dependencies]
 microfono = ["sounddevice>=0.4.6"]
+interfaz = ["PySide6-Essentials>=6.6"]
+live2d = ["PySide6-WebEngine>=6.12.0.140"]
 test = []
 
 [tool.setuptools.packages.find]
 include = ["rem*"]
+
+[tool.setuptools.package-data]
+rem = ["assets/iconos/*.svg", "assets/live2d/*.html", "assets/live2d/*.js", "qml/*.qml", "qml/qmldir", "ocr_windows.ps1"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -56,6 +56,18 @@ def cargar_modelo_es_es(modulo_tts, dispositivo, hf_hub_download, snapshot_downl
     )
 
 
+def generar_con_referencia(motor, texto, opciones, referencia, referencia_preparada):
+    """Reutiliza los condicionantes si el archivo de referencia no ha cambiado."""
+    firma = None
+    if referencia:
+        ruta = os.path.expanduser(referencia)
+        info = os.stat(ruta)
+        firma = (ruta, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if firma != referencia_preparada:
+            opciones["audio_prompt_path"] = ruta
+    return motor.generate(texto, **opciones), firma
+
+
 def main(argv=None):
     proto = sys.stdout
     sys.stdout = sys.stderr   # lo que impriman las librerías no ensucia el protocolo
@@ -102,6 +114,7 @@ def main(argv=None):
         enviar({"tipo": "error", "error": "No he podido cargar el modelo en ningún dispositivo."})
         return 1
     enviar({"tipo": "listo", "dispositivo": dispositivo, "aviso": aviso, "sr": int(motor.sr)})
+    referencia_preparada = None
     for linea in sys.stdin:
         try:
             pet = json.loads(linea)
@@ -111,12 +124,11 @@ def main(argv=None):
             break
         idp = pet.get("id")
         try:
-            kw = dict(exaggeration=float(pet.get("exageracion", 0.5)), temperature=float(pet.get("temperatura", 0.8)),
+            kw = dict(exaggeration=float(pet.get("exageracion", 0.7)), temperature=float(pet.get("temperatura", 0.7)),
                       cfg_weight=float(pet.get("cfg_weight", 0.5)), language_id="es")
-            if args.referencia:
-                kw["audio_prompt_path"] = os.path.expanduser(args.referencia)
             t0 = time.perf_counter()
-            wav = motor.generate(str(pet["texto"])[:LIMITE_DEMO], **kw)
+            wav, referencia_preparada = generar_con_referencia(
+                motor, str(pet["texto"])[:LIMITE_DEMO], kw, args.referencia, referencia_preparada)
             x = wav.squeeze(0).cpu().numpy()
             fd, ruta = tempfile.mkstemp(prefix="rem_tts_", suffix=".wav")
             os.close(fd)
@@ -128,6 +140,7 @@ def main(argv=None):
             enviar({"tipo": "audio", "id": idp, "ruta": ruta, "duracion_s": len(x) / float(motor.sr),
                     "generar_s": time.perf_counter() - t0})
         except Exception as e:  # noqa: BLE001
+            referencia_preparada = None
             enviar({"tipo": "error", "id": idp, "error": f"{type(e).__name__}: {e}"})
     return 0
 

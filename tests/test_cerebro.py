@@ -108,6 +108,23 @@ class PruebasProveedorInyectado(Base):
         self.assertEqual(respuesta["texto"], "Son las 21:34.")
         self.assertEqual(len(proveedor.llamadas), 2)
 
+    def test_streaming_markdown_conserva_formato_y_gobierna_la_prosa(self):
+        self.preparar()
+        partes = ["**Estoy listo.** ", "\n\n1. Usa `estoy listo`.\n",
+                  "2. Prueba:\n\n```python\n", "print('estoy listo')\n", "```"]
+        eventos = [LLMTextEvent(parte) for parte in partes]
+        proveedor = ProveedorFalso(eventos + [LLMFinishedEvent(LLMCompletionMetrics())])
+        cerebro = Cerebro(self.cfg, self.cliente, self.registro, proveedor=proveedor)
+        recibidos = []
+
+        resultado = cerebro.responder("Ayúdame con Python", al_texto=recibidos.append, markdown=True)
+
+        esperado = "".join(partes).replace("**Estoy listo.**", "**Estoy lista.**")
+        self.assertEqual("".join(recibidos), esperado)
+        self.assertEqual(resultado["texto"], esperado)
+        self.assertEqual(recibidos[-1], "```python\nprint('estoy listo')\n```")
+        self.assertEqual(len(proveedor.llamadas), 1)
+
     def test_proveedor_inyectado_conserva_cancelacion_y_errores(self):
         self.preparar()
         cancelado = ProveedorFalso(LLMCancelled())
@@ -948,12 +965,14 @@ class PruebasRespuestaDirecta(Base):
         self.assertEqual(c.responder("hora")["texto"], "Pues son las 21:34.")
         self.assertEqual(len(self.srv.peticiones), 2)
 
-    def test_la_personalidad_es_la_de_una_catgirl_y_pide_respuestas_cortas(self):
-        for frase in ("Eres Rem, una chica", "femenino", "alma de gatita", "una a tres frases cortas", "nya~",
-                      "Si el tema es serio", "Ajusta la longitud", "Las expresiones felinas son ocasionales",
-                      "No inventes recuerdos", "no digas que has hecho algo hasta tener el resultado", "DATOS REALES"):
+    def test_el_prompt_define_personalidad_y_limites_sin_ejemplos(self):
+        for frase in ("compañera virtual femenina", "Habla de ti misma en femenino", "felino",
+                      "español de España", "latinoamericanos", "voseo", "diminutivos excesivos", "apelativos íntimos",
+                      "tema serio", "no cambies de tema ni propongas juegos", "No inventes recuerdos",
+                      "sin su resultado", "DATOS REALES"):
             self.assertIn(frase, SISTEMA)
-        self.assertNotIn("mou", SISTEMA.lower())
+        self.assertNotIn("EJEMPLOS", SISTEMA)
+        self.assertNotIn("Me aburro", SISTEMA)
 
 
 class PruebasPersonalidad(Base):

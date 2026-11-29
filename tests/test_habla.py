@@ -13,6 +13,7 @@ from unittest import mock
 
 from rem import config
 from rem.habla import ErrorHabla, Hablante, MotorChatterbox, Reproductor, envolvente_rms
+from rem.trabajador_tts import generar_con_referencia
 
 AQUI = Path(__file__).parent
 FALSO, JUGADOR = str(AQUI / "trabajador_falso.py"), str(AQUI / "jugador_falso.py")
@@ -88,6 +89,42 @@ class PruebasEnvolvente(Base):
 
 
 class PruebasMotor(Base):
+    def test_selecciona_kokoro_sin_necesitar_el_clon_de_chatterbox(self):
+        python = self.raiz / "python-kokoro"
+        python.touch()
+        self.cfg.update(proveedor="kokoro", python_kokoro=str(python), codigo="inexistente")
+        m = MotorChatterbox(self.cfg, self.raiz)
+        self.assertTrue(m.instalado)
+        self.assertEqual(m.comando()[:2], [str(python), str(Path(__file__).parent.parent / "rem" / "trabajador_kokoro.py")])
+        self.assertEqual(m.comando()[2:], ["--rubberband", self.cfg["kokoro_rubberband"]])
+        python.unlink()
+        self.assertIn("Kokoro", m.que_falta()[0])
+
+    def test_rechaza_proveedor_desconocido(self):
+        self.cfg["proveedor"] = "inventado"
+        self.assertIn("desconocido", MotorChatterbox(self.cfg, self.raiz).que_falta()[0])
+
+    def test_reutiliza_referencia_y_la_recarga_si_cambia(self):
+        referencia = self.raiz / "referencia.wav"
+        referencia.write_bytes(b"primera")
+        motor = mock.Mock()
+        motor.generate.return_value = "audio"
+        audio, firma = generar_con_referencia(motor, "hola", {"exaggeration": 0.5}, str(referencia), None)
+        self.assertEqual(audio, "audio")
+        self.assertEqual(motor.generate.call_args.kwargs["audio_prompt_path"], str(referencia))
+        _, firma = generar_con_referencia(motor, "otra", {"exaggeration": 0.7}, str(referencia), firma)
+        self.assertNotIn("audio_prompt_path", motor.generate.call_args.kwargs)
+        self.assertEqual(motor.generate.call_args.kwargs["exaggeration"], 0.7)
+        referencia.write_bytes(b"referencia cambiada")
+        generar_con_referencia(motor, "hola", {}, str(referencia), firma)
+        self.assertEqual(motor.generate.call_args.kwargs["audio_prompt_path"], str(referencia))
+        referencia.unlink()
+        with self.assertRaises(FileNotFoundError):
+            generar_con_referencia(motor, "hola", {}, str(referencia), firma)
+        _, sin_firma = generar_con_referencia(motor, "hola", {}, "", firma)
+        self.assertIsNone(sin_firma)
+        self.assertNotIn("audio_prompt_path", motor.generate.call_args.kwargs)
+
     def test_cargar_generar_y_cerrar(self):
         m = self.motor()
         m.iniciar(10)
@@ -130,10 +167,12 @@ class PruebasMotor(Base):
         self.assertFalse(m.vivo)
 
     def test_que_falta_sin_comando_propio(self):
+        self.cfg["proveedor"] = "chatterbox"
+        self.cfg["python"] = str(self.raiz / "python-inexistente")
+        self.cfg["codigo"] = str(self.raiz / "codigo-inexistente")
         m = MotorChatterbox(self.cfg, self.raiz)
         self.assertFalse(m.instalado)
         self.assertEqual(len(m.que_falta()), 2)
-        self.assertIn("-m", ["-m"])   # el comando real usa el python y el código de la configuración
         self.assertTrue(m.comando()[1].endswith("trabajador_tts.py"))
 
 
@@ -174,7 +213,23 @@ class PruebasReproductor(Base):
 
 
 class PruebasHablante(Base):
+    def test_conserva_primera_frase_durante_carga_y_reanuda_tras_reposo(self):
+        h = self.hablante()
+        self.assertTrue(h.activar(precargar=False)[0])
+        self.assertTrue(h.decir("Primera."))
+        self.assertTrue(h.esperar_fin(10))
+        self.assertEqual(h.reproducidas, 1)
+        p = h.motor.proc
+        h.suspender()
+        self.assertTrue(esperar(lambda: p.poll() is not None))
+        self.assertTrue(h.activa)
+        self.assertTrue(h.decir("Segunda."))
+        self.assertTrue(h.esperar_fin(10))
+        self.assertEqual(h.reproducidas, 2)
+        self.assertIsNot(h.motor.proc, p)
+
     def test_no_instalada_apagada_y_encendida(self):
+        self.cfg["python_kokoro"] = str(self.raiz / "python-inexistente")
         h = Hablante(self.cfg, MotorChatterbox(self.cfg, self.raiz), Reproductor([sys.executable, JUGADOR]))
         self.assertEqual(h.estado, "no_instalada")
         self.assertFalse(h.activar()[0])
@@ -208,6 +263,18 @@ class PruebasHablante(Base):
         self.assertEqual(tipos.count("fin"), 1)                  # la boca se cierra solo al acabar todo
         self.assertGreater(len(eventos[0]["envolvente"]), 5)
         self.assertEqual(eventos[0]["texto"], "Hola.")
+
+    def test_pauta_llega_con_la_frase_que_suena(self):
+        from rem.expresion import Expresion
+        h = self.encendida()
+        eventos = []
+        h.oyentes.append(eventos.append)
+        a = Expresion({}, "").interpretar("¡Genial!")
+        b = Expresion({}, "").interpretar("¿Y ahora?")
+        h.decir("¡Genial!", a)
+        h.decir("¿Y ahora?", b)
+        self.assertTrue(h.esperar_fin(10))
+        self.assertEqual([e["pauta"] for e in eventos if e["tipo"] == "inicio"], [a, b])
 
     def test_lo_que_no_se_pronuncia_no_se_encola(self):
         h = self.encendida()

@@ -1,0 +1,976 @@
+"""Controlador de escritorio. Los servicios siguen trabajando en hilos Python."""
+import copy
+from contextlib import contextmanager
+import hashlib
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QPoint, Property, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QCursor, QGuiApplication, QIcon
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuickControls2 import QQuickStyle
+
+from . import config
+from .acciones import RegistroAcciones
+from .arquitectura import crear_proveedor
+from .cerebro import Cerebro
+from .cli import AppRem, _abrir_memoria
+from .comportamiento import FRECUENCIAS, MODOS, ajustes_validos
+from .estilo import bloque_codigo
+from .expresion import Expresion, PREDETERMINADA as AJUSTES_EXPRESION
+from .galeria import Galeria
+from .gaming import Gaming, atajo, perfiles_validos
+from .habla import Hablante, MotorChatterbox, Reproductor
+from .herramientas import Registro
+from .live2d import preparar, web_disponible
+from .memoria import SQLiteMemoryService
+from .ollama import Cancelacion
+from .perfil import Perfil
+from .plataforma import Plataforma
+from .rutinas import Almacen
+from .rendimiento import Rendimiento
+from .visual import Conversacion, Envolvente
+from .vision import capturar, host_local, solicitud
+from .voz.servicio import Voz
+
+
+class Senales(QObject):
+    texto = Signal(str)
+    estado = Signal(str, str)
+    fin = Signal(str)
+    escuchado = Signal(str)
+    conexion = Signal(str, bool)
+    error_voz = Signal(str)
+    confirmar = Signal(str, object)
+    visual = Signal(object)
+    fin_captura = Signal()
+    expresion = Signal(object)
+    metricas = Signal(object)
+    reconocimiento = Signal(float)
+
+
+class Ventana(QObject):
+    estadoCambiado = Signal()
+    conexionCambiada = Signal()
+    vozCambiada = Signal()
+    confirmacionCambiada = Signal()
+    avatarCambiado = Signal()
+    avatarProblemaCambiado = Signal()
+    mascotaCambiada = Signal()
+    fraseReproducida = Signal(str)
+    capturaCambiada = Signal()
+    centroSolicitado = Signal(int)
+    gamingCambiado = Signal()
+    expresionCambiada = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.mascota = None
+        self._pauta = None
+        self._expresion_seria = False
+        self._pausa_expresion = QTimer(self, interval=1800, singleShot=True)
+        self._pausa_expresion.timeout.connect(lambda: self._mostrar_pauta(None))
+        self.gaming = None
+        self._sesion_gaming = None
+        self._contexto_sesion = {}
+        self._descarga_gaming = None
+        self._reposo_gaming = QTimer(self, interval=1000)
+        self._reposo_gaming.timeout.connect(self._liberar_en_reposo)
+        self._llm_gaming = threading.Lock()
+        self._captura = ''
+        self._posicion_captura = QPoint()
+        self._trabajo_captura = None
+        self._cuenta_captura = QTimer(self, interval=3500, singleShot=True)
+        self._cuenta_captura.timeout.connect(self._ejecutar_captura)
+        self.cfg, avisos = config.cargar()
+        self.cliente, proveedor = crear_proveedor(self.cfg)
+        plataforma = Plataforma()
+        acciones = RegistroAcciones(config.DIR_DATOS / 'acciones.log',
+                                    activo=self.cfg['registro'].get('acciones', True), privado=True)
+        self.registro = Registro(self.cfg, plataforma, acciones, seguro=True)
+        self.hablante = Hablante(self.cfg['salida'], MotorChatterbox(self.cfg['salida'], config.RAIZ), Reproductor())
+        try:
+            self.voz = Voz.crear(self.cfg, config.RAIZ)
+        except Exception as e:
+            self.voz = Voz(self.cfg, None, None, [str(e)], config.RAIZ)
+        self.voz.bloqueo_externo = self.hablante.esperando
+        self.cerebro = Cerebro(self.cfg, self.cliente, self.registro, Perfil(config.DIR_DATOS / 'perfil.json'),
+                               app=AppRem(self.hablante), rutinas=Almacen(config.DIR_DATOS / 'rutinas.json'), proveedor=proveedor)
+        if self.cfg['memoria']['activada']:
+            try:
+                self.cerebro.memoria = _abrir_memoria(self.cfg)
+            except Exception as e:
+                avisos.append('No he podido abrir la memoria: ' + str(e))
+
+        self.cancelacion = None
+        self.ocupada = self.manos = self.cerrando = False
+        self._turno_audio = None
+        self._primer_audio = False
+        self._estado, self._fase = 'Lista para conversar', 'lista'
+        self._conexion, self._conectada = 'Comprobando Ollama…', False
+        self._confirmacion, self._caja = '', None
+        self._avatar = {}
+        self._avatar_problema = ''
+        self._vestuario = Galeria(self)
+        self.cargar_avatar()
+        self.chat = Conversacion(self)
+        self.envolvente = Envolvente(time.monotonic, self.vozCambiada.emit, self)
+        self.espera_voz = QTimer(self, interval=160)
+        self.espera_voz.timeout.connect(self.comprobar_voz_pendiente)
+        self.s = Senales(self)
+        self.s.fin_captura.connect(self._fin_captura)
+        self.s.texto.connect(self.agregar_texto)
+        self.s.estado.connect(self.mostrar_estado)
+        self.s.fin.connect(self.terminar)
+        self.s.escuchado.connect(self.recibir_voz)
+        self.s.conexion.connect(self.mostrar_conexion)
+        self.s.confirmar.connect(self.preguntar)
+        self.s.error_voz.connect(self.fallo_escucha)
+        self.s.visual.connect(self.actualizar_visual)
+        self.s.expresion.connect(self._expresion_texto)
+        self._rendimiento = Rendimiento(self)
+        self.s.metricas.connect(self._metricas_turno)
+        self.s.reconocimiento.connect(lambda segundos: self._rendimiento.latencia('stt', segundos))
+        self.hablante.oyentes.append(self.evento_voz)
+        for aviso in avisos:
+            self.chat.agregar('Aviso', aviso)
+
+        if QQuickStyle.name() != 'Basic':
+            QQuickStyle.setStyle('Basic')
+        self.motor = QQmlApplicationEngine(self)
+        self.motor.setInitialProperties({'rem': self, 'mensajes': self.chat})
+        self.motor.load(QUrl.fromLocalFile(str(Path(__file__).with_name('qml') / 'Main.qml')))
+        if not self.motor.rootObjects():
+            raise RuntimeError('No se pudo cargar la interfaz de RemIA')
+        self.raiz = self.motor.rootObjects()[0]
+        if sys.platform == 'win32' and self.cfg['gaming']['activado']:
+            self._iniciar_gaming_si_disponible()
+        threading.Thread(target=self.comprobar_conexion, daemon=True).start()
+        if self.cfg['salida'].get('activada') and not os.environ.get('REMIA_MODO_SEGURO'):
+            self.hablante.activar(precargar=self.cfg['salida']['precargar']
+                                  and self._rendimiento.politica.nombre == 'Equilibrado')
+
+    def _iniciar_gaming_si_disponible(self):
+        if not os.environ.get('REMIA_MODO_SEGURO'):
+            try:
+                self._activar_gaming(self.cfg['gaming'])
+            except (OSError, ValueError) as error:
+                self.chat.agregar('Aviso', str(error))
+
+    @Property(str, notify=estadoCambiado)
+    def estado(self):
+        return self._estado
+
+    @Property(str, notify=estadoCambiado)
+    def fase(self):
+        return self._fase
+
+    @Property(bool, notify=estadoCambiado)
+    def enTurno(self):
+        return self.ocupada
+
+    @Property(bool, notify=estadoCambiado)
+    def manosLibres(self):
+        return self.manos
+
+    @Property(str, notify=conexionCambiada)
+    def conexion(self):
+        return self._conexion
+
+    @Property(bool, notify=conexionCambiada)
+    def conectada(self):
+        return self._conectada
+
+    @Property(float, notify=vozCambiada)
+    def nivel(self):
+        return self.envolvente.nivel
+
+    @Property(bool, notify=vozCambiada)
+    def hablando(self):
+        return self.envolvente.activa
+
+    @Property(str, notify=confirmacionCambiada)
+    def confirmacion(self):
+        return self._confirmacion
+
+    @Property('QVariantMap', notify=avatarCambiado)
+    def avatarPlan(self):
+        return self._avatar
+
+    @Property(str, notify=avatarProblemaCambiado)
+    def avatarProblema(self):
+        return self._avatar_problema
+
+    @Property(str, notify=capturaCambiada)
+    def capturaEstado(self):
+        return self._captura
+
+    @Property(QPoint, notify=capturaCambiada)
+    def capturaPosicion(self):
+        return self._posicion_captura
+
+    @Property(bool, constant=True)
+    def visionDisponible(self):
+        return sys.platform == 'win32'
+
+    @Property('QVariantMap', notify=expresionCambiada)
+    def expresionVisual(self):
+        return dict(estado=self._pauta.estado if self._pauta else '',
+                    intensidad=self._pauta.intensidad if self._pauta else 0,
+                    seria=self._expresion_seria)
+
+    @Property(bool, notify=expresionCambiada)
+    def contextoSerio(self):
+        return self._expresion_seria
+
+    @Slot(result='QVariantMap')
+    def opcionesExpresion(self):
+        return dict(self.cfg['expresion'])
+
+    def _mostrar_pauta(self, pauta):
+        if self._pauta != pauta:
+            self._pauta = pauta
+            self.expresionCambiada.emit()
+
+    @Slot(object)
+    def _expresion_texto(self, datos):
+        cancelacion, pauta = datos
+        if not cancelacion.cancelada and not self.envolvente.activa:
+            self._mostrar_pauta(pauta)
+            self._pausa_expresion.start()
+
+    @Property(str, notify=gamingCambiado)
+    def gamingRender(self):
+        perfil = self.gaming.perfil if self.gaming else None
+        return perfil['render'] if perfil else ''
+
+    @Property(str, notify=gamingCambiado)
+    def gamingEstado(self):
+        if self.gaming:
+            if self.gaming.error:
+                return self.gaming.error
+            if self.gaming.perfil:
+                return 'Sesión activa · ' + self.gaming.perfil['nombre']
+            if self.gaming.sesiones.ultima:
+                exe, segundos = self.gaming.sesiones.ultima
+                perfil = self.gaming.perfiles.get(exe)
+                return f"Última sesión · {perfil['nombre'] if perfil else exe} · {segundos // 60} min {segundos % 60} s"
+        return 'Sin sesión de juego'
+
+    @Slot(result='QVariantMap')
+    def opcionesGaming(self):
+        opciones = dict(self.cfg['gaming'])
+        try:
+            opciones['perfiles'] = list(perfiles_validos(opciones['perfiles']).values())
+        except ValueError:
+            opciones['perfiles'] = []
+        return opciones
+
+    def _activar_gaming(self, opciones):
+        if self.gaming is None and opciones['activado']:
+            self.gaming = Gaming(self)
+            self.gaming.hablar.connect(self._escuchar_gaming)
+            self.gaming.cambiado.connect(self._cambio_gaming)
+        if self.gaming:
+            self.gaming.configurar(opciones)
+
+    @Slot(bool, str, 'QVariantList', result=str)
+    def guardarGaming(self, activado, combinacion, perfiles):
+        if self.ocupada:
+            return 'Espera a que termine el turno.'
+        anterior = self.cfg['gaming']
+        try:
+            opciones = dict(activado=activado, atajo=atajo(combinacion)[0],
+                            perfiles=list(perfiles_validos(perfiles).values()))
+            self._activar_gaming(opciones)
+            try:
+                config.guardar(dict(self.cfg, gaming=opciones))
+            except OSError:
+                self._activar_gaming(anterior)
+                raise
+        except (OSError, ValueError) as error:
+            return str(error)
+        self.cfg['gaming'] = opciones
+        return ''
+
+    def _cambio_gaming(self):
+        perfil = self.gaming.perfil
+        sesion = (perfil['exe'], self.gaming.sesiones.inicio) if perfil else None
+        if sesion != self._sesion_gaming:
+            self._sesion_gaming = sesion
+            self._contexto_sesion = {}
+        if perfil and perfil['liberar'] and host_local(self.cfg['ollama']['host']):
+            if self._descarga_gaming != sesion:
+                self._reposo_gaming.start()
+        else:
+            self._reposo_gaming.stop()
+            self._descarga_gaming = None
+        self.gamingCambiado.emit()
+        self._vestuario.revisar()
+        if self.mascota:
+            self.mascota.actualizar_opciones()
+
+    def _liberar_en_reposo(self):
+        if self.ocupada or self.hablante.esperando():
+            return
+        self._reposo_gaming.stop()
+        self._descarga_gaming = self._sesion_gaming
+        if not host_local(self.cfg['ollama']['host']):
+            return
+        modelo = self.cerebro.modelo
+
+        def descargar():
+            with self._llm_gaming:
+                if self.cerebro.keep_alive == 0 or (self.gaming and self.gaming.perfil and self.gaming.perfil['liberar']):
+                    self.cliente.descargar(modelo)
+
+        threading.Thread(target=descargar, daemon=True).start()
+
+    @Slot()
+    def _escuchar_gaming(self):
+        if self.voz.lista:
+            self.escuchar()
+
+    @contextmanager
+    def _contexto_gaming(self, perfil, sesion, vision=False):
+        if not perfil:
+            yield
+            return
+        cerebro = self.cerebro
+        campos = ('memoria', 'perfil', 'historial', '_confirmacion_memoria', 'tono', '_tono_restantes',
+                  'en_juego', 'liberar_modelo')
+        anterior = {k: getattr(cerebro, k) for k in campos}
+        memoria = None
+        try:
+            if perfil['memoria'] and not vision:
+                clave = hashlib.sha256(perfil['exe'].encode('utf-8')).hexdigest()
+                memoria = SQLiteMemoryService(config.DIR_DATOS / 'gaming' / (clave + '.sqlite3'))
+            cerebro.memoria, cerebro.perfil = memoria, None
+            cerebro.historial = sesion.get('historial', [])
+            cerebro._confirmacion_memoria = sesion.get('_confirmacion_memoria', False) if memoria else False
+            cerebro.tono, cerebro._tono_restantes = sesion.get('tono', 'normal'), sesion.get('_tono_restantes', 0)
+            cerebro.en_juego = True
+            cerebro.liberar_modelo = perfil['liberar'] and host_local(self.cfg['ollama']['host'])
+            yield
+        finally:
+            if not vision:
+                sesion.update({k: getattr(cerebro, k) for k in campos[2:6]})
+            for k, v in anterior.items():
+                setattr(cerebro, k, v)
+            if memoria:
+                memoria.close()
+
+    @Slot(result='QVariantMap')
+    def opcionesVision(self):
+        return dict(self.cfg['vision'])
+
+    @Slot(bool, bool, bool, result=str)
+    def guardarVision(self, ventana, pantalla, imagen):
+        if self.ocupada:
+            return 'Espera a que termine el turno.'
+        opciones = dict(ventana=ventana, pantalla=pantalla, imagen=imagen and (ventana or pantalla))
+        try:
+            config.guardar(dict(self.cfg, vision=opciones))
+        except OSError as error:
+            return f'No se guardaron los permisos: {error}'
+        self.cfg['vision'] = opciones
+        return ''
+
+    @Slot(result='QVariantMap')
+    def opcionesHerramientas(self):
+        return {
+            'permisos': [{'id': nombre, 'activo': self.registro.permitido(nombre)}
+                         for nombre in self.registro.nombres()],
+            'carpetas': '\n'.join(p for p in self.cfg['herramientas']['carpetas_permitidas'] if isinstance(p, str)),
+            'historial': '\n'.join(self.registro.acciones.resumen()),
+        }
+
+    @Slot('QVariantMap', str, result=str)
+    def guardarHerramientas(self, permisos, carpetas):
+        rutas = list(dict.fromkeys(p.strip() for p in carpetas.splitlines() if p.strip()))
+        for ruta in rutas:
+            if not self.registro.raiz_valida(Path(ruta)):
+                return f'Carpeta no válida: {ruta}. Elige una ruta local absoluta y existente.'
+        opciones = dict(self.cfg['herramientas'], carpetas_permitidas=rutas,
+                        permisos={n: permisos[n] for n in self.registro.nombres() if type(permisos.get(n)) is bool})
+        try:
+            config.guardar(dict(self.cfg, herramientas=opciones))
+        except OSError:
+            return 'No se pudieron guardar los permisos de las herramientas.'
+        self.cfg['herramientas'] = opciones
+        return ''
+
+    def _mostrar_captura(self, mensaje):
+        self._captura = mensaje
+        self.capturaCambiada.emit()
+
+    def _ejecutar_captura(self):
+        trabajo, self._trabajo_captura = self._trabajo_captura, None
+        if trabajo is not None:
+            if self.cancelacion.cancelada:
+                self._fin_captura()
+                self.terminar()
+                return
+            self._mostrar_captura('Capturando y leyendo en este equipo…')
+            threading.Thread(target=trabajo, daemon=True).start()
+
+    @Slot()
+    def _fin_captura(self):
+        self._mostrar_captura('')
+
+    @Property(bool, notify=mascotaCambiada)
+    def mascotaActiva(self):
+        return self.mascota is not None and self.mascota.activa
+
+    @Property(bool, notify=mascotaCambiada)
+    def mascotaDisponible(self):
+        return self.mascota is not None
+
+    @Slot()
+    def menuMascota(self):
+        if self.mascota is not None:
+            self.mascota.menu()
+
+    @Slot(int)
+    def abrirCentro(self, pagina):
+        self.raiz.showNormal()
+        self.raiz.raise_()
+        self.raiz.requestActivate()
+        self.centroSolicitado.emit(pagina)
+
+    @Slot(result=bool)
+    def cerrarCentro(self):
+        if self.mascotaActiva and self._avatar.get('modelo') and not self.cerrando and not self.confirmacion:
+            self.raiz.hide()
+            return False
+        if self.mascota is not None and not self.mascotaActiva and not self.cerrando:
+            self.mascota.salir()
+            return self.cerrando
+        return self.cerrar()
+
+    @Slot(str)
+    def avisarAvatar(self, mensaje):
+        self._avatar_problema = mensaje
+        self.avatarProblemaCambiado.emit()
+
+    @Property(QObject, constant=True)
+    def vestuario(self):
+        return self._vestuario
+
+    @Property(QObject, constant=True)
+    def rendimiento(self):
+        return self._rendimiento
+
+    def cargar_avatar(self, plan=None):
+        opciones = self._vestuario.avatar(actualizar=True)
+        self._avatar = {}
+        problema = ''
+        if opciones['modelo'] and not os.environ.get('REMIA_MODO_SEGURO'):
+            try:
+                if not web_disponible():
+                    raise ValueError('Qt WebEngine no está disponible. Instala el extra live2d y reinicia RemIA.')
+                plan = plan or preparar(opciones['modelo'], opciones['runtime'])
+                self._avatar = dict(plan, fps=max(10, min(60, int(opciones['fps']))))
+            except (ValueError, OSError, KeyError, TypeError, AttributeError, OverflowError) as error:
+                problema = f'Live2D · {error}'
+        self.avisarAvatar(problema)
+        self.avatarCambiado.emit()
+
+    @Slot(result='QVariantMap')
+    def opcionesAvatar(self):
+        return dict(self._vestuario.avatar())
+
+    @Slot(result='QVariantMap')
+    def opcionesMascota(self):
+        return dict(ajustes_validos(self.cfg['mascota']),
+                    modos=[dict(id=clave, etiqueta=nombre) for clave, nombre in MODOS.items()],
+                    frecuencias=[dict(id=clave, etiqueta=nombre) for clave, nombre in FRECUENCIAS.items()])
+
+    @Slot(QUrl, result=str)
+    def rutaLocalAvatar(self, url):
+        return url.toLocalFile()
+
+    @Slot(str, str, int, result=str)
+    @Slot(str, str, int, 'QVariantMap', result=str)
+    def guardarAvatar(self, modelo, runtime, fps, comportamiento=None):
+        modelo = modelo.strip()
+        runtime = runtime.strip()
+        if not 10 <= fps <= 60:
+            return 'El límite debe estar entre 10 y 60 FPS.'
+        origen_distinto = modelo != self._vestuario.avatar()['modelo']
+        opciones = dict(modelo=modelo if origen_distinto else self.cfg['avatar']['modelo'], runtime=runtime, fps=fps)
+        cambia_avatar = opciones != self.cfg['avatar']
+        mascota = self.cfg['mascota']
+        ajustes = ajustes_validos(dict(mascota, **comportamiento)) if comportamiento else {}
+        cambia_mascota = any(mascota.get(k) != v for k, v in ajustes.items())
+        try:
+            if modelo and (cambia_avatar or origen_distinto):
+                preparar(modelo, runtime)
+            nueva_cfg = dict(self.cfg, avatar=opciones, mascota=dict(mascota, **ajustes))
+            if origen_distinto:
+                nueva_cfg['vestuario'] = dict(self.cfg['vestuario'], seleccionado='', automatico=False)
+            config.guardar(nueva_cfg)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+            return f'No se pudo guardar el avatar: {error}'
+        if cambia_avatar or origen_distinto:
+            self.cfg['avatar'] = opciones
+            if origen_distinto:
+                self._vestuario.restablecer(nueva_cfg['vestuario'])
+            self.cargar_avatar()
+        if cambia_mascota:
+            mascota.update(ajustes)
+            if self.mascota is not None:
+                self.mascota.actualizar_opciones()
+            self._vestuario.revisar()
+        return ''
+
+    def show(self):
+        self.raiz.show()
+
+    def close(self):
+        self.raiz.close()
+
+    def comprobar_conexion(self):
+        try:
+            self.s.conexion.emit('Ollama ' + str(self.cliente.version()), True)
+        except Exception:
+            self.s.conexion.emit('Ollama sin conexión', False)
+            return
+        o = self.cfg['ollama']
+        if (os.environ.get('REMIA_MODO_SEGURO') or not o['precargar'] or not host_local(o['host'])
+                or self._rendimiento.politica.nombre != 'Equilibrado'
+                or o['keep_alive'] in (0, '0', '0s')):
+            return
+        try:
+            if self.cliente.residentes():
+                return
+            info = self.cliente.informacion(self.cerebro.modelo)
+            if info.get('remote_host') or info.get('remote_model') or self.cerebro.modelo.endswith(('-cloud', ':cloud')):
+                return
+            if self._llm_gaming.acquire(blocking=False):
+                try:
+                    if not self.ocupada and not self.cerrando and self._rendimiento.politica.nombre == 'Equilibrado':
+                        self.cliente.precargar(self.cerebro.modelo, o['keep_alive'])
+                finally:
+                    self._llm_gaming.release()
+        except Exception:
+            pass
+
+    @Slot(object)
+    def _metricas_turno(self, metricas):
+        self._rendimiento.latencia('token', metricas.get('primer_token_s'))
+        self._rendimiento.latencia('respuesta', metricas.get('total_s'))
+
+    @Slot(str, bool)
+    def mostrar_conexion(self, estado, conectada):
+        self._conexion, self._conectada = estado, conectada
+        self.conexionCambiada.emit()
+
+    def evento_voz(self, evento):
+        self.s.visual.emit(evento)
+
+    @Slot(object)
+    def actualizar_visual(self, evento):
+        self.envolvente.evento(evento)
+        tipo = evento.get('tipo')
+        if tipo in ('fin', 'silencio'):
+            self.fraseReproducida.emit('')
+            self._pausa_expresion.stop()
+            self._mostrar_pauta(None)
+        elif tipo == 'inicio' and self._fase != 'cancelando':
+            if self._turno_audio is not None and evento.get('turno') == self._turno_audio and not self._primer_audio:
+                self._primer_audio = True
+                self._rendimiento.latencia('audio', evento['t0'] - self._turno_audio)
+            self.fraseReproducida.emit(evento.get('texto', ''))
+            self._pausa_expresion.stop()
+            self._mostrar_pauta(evento.get('pauta'))
+        if tipo == 'inicio' and self._fase != 'cancelando':
+            self.mostrar_estado('Reproduciendo…', 'hablando')
+        elif evento.get('tipo') == 'fin' and self._fase == 'hablando':
+            if self.ocupada:
+                self.mostrar_estado('Preparando respuesta…', 'pensando')
+            else:
+                self.mostrar_estado('Lista para conversar')
+
+    @Slot(str, str)
+    def mostrar_estado(self, texto, fase='lista'):
+        self._estado, self._fase = texto, fase
+        self.estadoCambiado.emit()
+
+    @Slot(str)
+    def agregar_texto(self, texto):
+        self.chat.insertar(texto)
+
+    @Slot(str, result=bool)
+    def enviar(self, texto):
+        texto = texto.strip()
+        if not texto or self.ocupada:
+            return False
+        self.iniciar_turno(texto)
+        return True
+
+    def iniciar_turno(self, texto):
+        if self.gaming and self.gaming.perfiles:
+            self.gaming.comprobar()
+        perfil = self.gaming.perfil if self.gaming else None
+        sesion = self._contexto_sesion
+        objetivo = None
+        vision = solicitud(texto)
+        if vision:
+            alcance, pregunta = vision
+            if perfil:
+                objetivo = self.gaming.objetivo()
+                if alcance != 'ventana' or not perfil['vision'] or not objetivo:
+                    motivo = 'Gaming solo permite leer la ventana activa del juego con permiso en su perfil y en Visión.'
+                    self.chat.agregar('Aviso', motivo)
+                    self.mostrar_estado(motivo, 'aviso')
+                    if self.manos:
+                        self.espera_voz.start()
+                    return
+            if (not self.visionDisponible or not self.cfg['vision'][alcance]
+                    or not host_local(self.cfg['ollama']['host'])):
+                motivo = ('Activa el permiso correspondiente en Ajustes → Visión y usa Ollama local.'
+                          if self.visionDisponible else 'La visión de escritorio está disponible en Windows.')
+                self.chat.agregar('Aviso', motivo)
+                self.mostrar_estado(motivo, 'aviso')
+                if self.manos:
+                    self.espera_voz.start()
+                return
+        self.espera_voz.stop()
+        self.ocupada = True
+        cancelacion = self.cancelacion = Cancelacion()
+        turno = self._turno_audio = time.monotonic()
+        self._primer_audio = False
+        self._rendimiento.latencia('audio', None)
+        self.chat.iniciar_turno(texto)
+        modo = 'gaming' if perfil else self.cfg['mascota']['modo']
+        tono = self.cerebro.tono if isinstance(self.cerebro.tono, str) and not perfil else 'normal'
+        restantes = self.cerebro._tono_restantes
+        expresion = Expresion(self.cfg['expresion'], texto, modo, tono,
+                              restantes if type(restantes) is int and not perfil else 0)
+        if expresion.seria and self.hablante.esperando():
+            self.hablante.silenciar()
+        self._pausa_expresion.stop()
+        if not self.envolvente.activa or expresion.seria:
+            self._pauta = None
+        self._expresion_seria = expresion.seria
+        self.expresionCambiada.emit()
+        self.mostrar_estado('Preparando respuesta…', 'pensando')
+        if self._rendimiento.politica.nombre == 'Equilibrado' and self.cfg['salida']['precargar']:
+            self.hablante.preparar()
+
+        def trabajo():
+            error = ''
+
+            def texto_recibido(fragmento):
+                self.s.texto.emit(fragmento)
+                if not cancelacion.cancelada and fragmento.strip() and not bloque_codigo(fragmento):
+                    pauta = expresion.interpretar(fragmento)
+                    encolada = self.hablante.decir(fragmento, pauta, turno)
+                    if pauta and not encolada:
+                        self.s.expresion.emit((cancelacion, pauta))
+
+            def confirmar(pregunta):
+                evento = threading.Event()
+                caja = {'evento': evento, 'respuesta': False, 'cancelacion': cancelacion}
+                self.s.confirmar.emit(pregunta, caja)
+                while not evento.wait(.1):
+                    if cancelacion.cancelada:
+                        return False
+                return caja['respuesta'] and not cancelacion.cancelada
+
+            try:
+                if vision:
+                    try:
+                        if objetivo:
+                            evidencia = capturar(alcance, False, cancelacion, objetivo=objetivo)
+                        else:
+                            evidencia = capturar(alcance, self.cfg['vision']['imagen'], cancelacion)
+                    finally:
+                        self.s.fin_captura.emit()
+                    if evidencia is None or cancelacion.cancelada:
+                        return
+                    with self._llm_gaming, self._contexto_gaming(perfil, sesion, vision=True):
+                        resultado = self.cerebro.responder_pantalla(pregunta, evidencia, al_texto=texto_recibido,
+                                                                   cancelacion=cancelacion)
+                else:
+                    with self._llm_gaming, self._contexto_gaming(perfil, sesion):
+                        resultado = self.cerebro.responder(texto, al_texto=texto_recibido, confirmar=confirmar,
+                                                           cancelacion=cancelacion, markdown=True)
+                if resultado.get('error') and not cancelacion.cancelada:
+                    error = str(resultado['error'])
+                if not cancelacion.cancelada and 'metricas' in resultado:
+                    self.s.metricas.emit(resultado['metricas'])
+            except Exception as e:
+                if not cancelacion.cancelada:
+                    error = 'Error: ' + str(e)
+            finally:
+                self.s.fin.emit(error)
+
+        if vision:
+            pantalla = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            area = pantalla.availableGeometry()
+            self._posicion_captura = QPoint(area.x() + max(0, (area.width() - 440) // 2), area.y() + 18)
+            self._trabajo_captura = trabajo
+            if objetivo:
+                self._mostrar_captura('Captura del juego en 3,5 s. Mantén su ventana activa.')
+            else:
+                destino = 'una ventana' if alcance == 'ventana' else 'el monitor de la ventana activa'
+                self._mostrar_captura(f'Captura de {destino} en 3,5 s. Cambia a la ventana que quieres consultar.')
+            self._cuenta_captura.start()
+        else:
+            threading.Thread(target=trabajo, daemon=True).start()
+
+    @Slot(str, object)
+    def preguntar(self, texto, caja):
+        if caja['cancelacion'].cancelada:
+            caja['evento'].set()
+            return
+        self._caja, self._confirmacion = caja, texto
+        if not self.raiz.isVisible() or self.raiz.visibility() == self.raiz.Visibility.Minimized:
+            self.abrirCentro(-1)
+        else:
+            self.raiz.raise_()
+            self.raiz.requestActivate()
+        self.confirmacionCambiada.emit()
+
+    @Slot(bool)
+    def responderConfirmacion(self, aceptada):
+        if self._caja is not None:
+            self._caja['respuesta'] = aceptada
+            self._caja['evento'].set()
+            self._caja, self._confirmacion = None, ''
+            self.confirmacionCambiada.emit()
+
+    @Slot(str)
+    def terminar(self, error=''):
+        self.chat.terminar()
+        self.ocupada = False
+        self.cancelacion = None
+        if error:
+            self.chat.agregar('Aviso', error)
+        if self.hablante.esperando():
+            if self.envolvente.activa:
+                self.mostrar_estado('Reproduciendo…', 'hablando')
+            else:
+                self.mostrar_estado('Preparando voz…', 'pensando')
+        else:
+            self.mostrar_estado('Lista para conversar')
+        if self.manos or self.hablante.esperando():
+            self.espera_voz.start()
+
+    @Slot()
+    def comprobar_voz_pendiente(self):
+        if self.hablante.esperando() or (self.manos and self.hablante.estado == 'cargando'):
+            return
+        self.espera_voz.stop()
+        if self.manos:
+            if self.hablante.estado == 'lista':
+                self.escuchar()
+            else:
+                self.manos = False
+                self.mostrar_estado('La voz de salida no está disponible', 'aviso')
+        elif self.hablante.estado == 'error':
+            self.mostrar_estado('No se pudo reproducir la respuesta', 'aviso')
+        elif self.fase in ('pensando', 'hablando'):
+            self.mostrar_estado('Lista para conversar')
+
+    @Slot()
+    def escuchar(self):
+        if self.ocupada or self.hablante.esperando():
+            return
+        self.espera_voz.stop()
+        self.ocupada = True
+        cancelacion = self.cancelacion = Cancelacion()
+        self.mostrar_estado('Escuchando…', 'escuchando')
+
+        def progreso(estado):
+            if estado in ('esperando', 'hablando'):
+                self.s.estado.emit('Escuchando…', 'escuchando')
+            else:
+                self.s.estado.emit('Procesando audio…', 'pensando')
+
+        def trabajo():
+            try:
+                resultado = self.voz.escuchar(cancelacion, progreso)
+                if resultado and not cancelacion.cancelada:
+                    if resultado.reconocimiento_s > 0:
+                        self.s.reconocimiento.emit(resultado.reconocimiento_s)
+                self.s.escuchado.emit(resultado.texto if resultado and not cancelacion.cancelada else '')
+            except Exception as e:
+                self.s.error_voz.emit('Error de micrófono: ' + str(e))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    @Slot(str)
+    def fallo_escucha(self, error):
+        self.manos = self.ocupada = False
+        self.cancelacion = None
+        self.mostrar_estado(error, 'aviso')
+
+    @Slot(str)
+    def recibir_voz(self, texto):
+        self.ocupada = False
+        self.cancelacion = None
+        if texto:
+            self.iniciar_turno(texto)
+        elif self.manos:
+            self.escuchar()
+        else:
+            self.mostrar_estado('Lista para conversar')
+
+    @Slot(bool)
+    def cambiar_manos(self, activo):
+        if activo and (not self.voz.lista or not hasattr(self.voz.reconocedor, 'transcribir_pcm')):
+            self.mostrar_estado('Micrófono o reconocimiento no disponible', 'aviso')
+            return
+        self.manos = activo
+        self.estadoCambiado.emit()
+        if activo and self.hablante.estado == 'apagada':
+            self.hablante.activar()
+        if activo and not self.ocupada:
+            self.espera_voz.start()
+        if not activo and self.cancelacion:
+            self.cancelacion.cancelar()
+
+    @Slot()
+    def cancelar(self):
+        self.manos = False
+        self.espera_voz.stop()
+        if self.cancelacion:
+            self.cancelacion.cancelar()
+        self._pausa_expresion.stop()
+        self._mostrar_pauta(None)
+        self.responderConfirmacion(False)
+        self.hablante.silenciar()
+        if self._cuenta_captura.isActive():
+            self._cuenta_captura.stop()
+            self._trabajo_captura = None
+            self._fin_captura()
+            self.terminar()
+            return
+        if self.ocupada:
+            self.mostrar_estado('Cancelando…', 'cancelando')
+        else:
+            self.mostrar_estado('Lista para conversar')
+
+    @Slot(result='QVariantMap')
+    def ajustes(self):
+        salida = self.cfg['salida']
+        dispositivos = [{'nombre': 'Predeterminado', 'id': ''}]
+        if self.voz.grabadora:
+            try:
+                dispositivos.extend({'nombre': nombre, 'id': str(indice)}
+                                    for indice, nombre in self.voz.grabadora.listar())
+            except Exception:
+                pass
+        microfono = str(self.cfg['voz'].get('microfono', ''))
+        if microfono and not any(d['id'] == microfono for d in dispositivos):
+            dispositivos.append({'nombre': f'Dispositivo {microfono} (no disponible)', 'id': microfono})
+        return dict(salida=salida.get('activada', False), motor=salida.get('proveedor', 'kokoro'),
+                    tono=salida['kokoro_pitch'], velocidad=salida['kokoro_velocidad'],
+                    microfono=microfono, dispositivos=dispositivos, memoria=self.cerebro.memoria is not None)
+
+    @Slot(bool, str, float, float, str, bool, result=str)
+    @Slot(bool, str, float, float, str, bool, 'QVariantMap', result=str)
+    def guardar(self, salida, motor, tono, velocidad, microfono, memoria, expresion=None):
+        if self.ocupada or self.hablante.esperando() or self.manos:
+            return 'Detén la voz o espera a que termine el turno.'
+        anterior = self.cerebro.memoria
+        nueva = anterior
+        nueva_cfg = copy.deepcopy(self.cfg)
+        if expresion is not None:
+            if (type(expresion.get('activada')) is not bool
+                    or any(type(expresion.get(k)) is not int or not 0 <= expresion[k] <= 100
+                           for k in AJUSTES_EXPRESION if k != 'activada')):
+                return 'La intensidad y las variaciones deben estar entre 0 y 100.'
+            nueva_cfg['expresion'] = {k: expresion[k] for k in AJUSTES_EXPRESION}
+        try:
+            if memoria and anterior is None:
+                nueva = _abrir_memoria(self.cfg)
+            nueva_cfg['memoria']['activada'] = memoria
+            nueva_cfg['salida'].update(activada=salida, proveedor=motor, kokoro_pitch=tono,
+                                      kokoro_velocidad=velocidad)
+            nueva_cfg['voz']['microfono'] = microfono
+            config.guardar(nueva_cfg)
+        except Exception as e:
+            if nueva is not anterior and nueva:
+                nueva.close()
+            return 'Error al guardar: ' + str(e)
+
+        if self.cfg['salida'].get('proveedor') != motor:
+            self.hablante.desactivar()
+        for clave in ('salida', 'voz', 'memoria', 'expresion'):
+            self.cfg[clave].update(nueva_cfg[clave])
+        if not self.cfg['expresion']['activada']:
+            self._pausa_expresion.stop()
+            self._pauta, self._expresion_seria = None, False
+            self.expresionCambiada.emit()
+        self.cerebro.memoria = nueva if memoria else None
+        if anterior and not memoria:
+            self.cerebro.reiniciar()
+            anterior.close()
+        if salida:
+            self.hablante.activar(precargar=self.cfg['salida']['precargar']
+                                  and self._rendimiento.politica.nombre == 'Equilibrado')
+        else:
+            self.hablante.desactivar()
+        self.mostrar_estado('Ajustes guardados')
+        return ''
+
+    @Slot(result=bool)
+    def cerrar(self):
+        if self.ocupada:
+            self.cancelar()
+            self.mostrar_estado('Espera a que termine la cancelación', 'cancelando')
+            return False
+        if not self.cerrando:
+            self.cerrando = True
+            self.manos = False
+            self.espera_voz.stop()
+            self._reposo_gaming.stop()
+            if self.gaming:
+                self.gaming.cerrar()
+            self._rendimiento.cerrar()
+            self.hablante.cerrar()
+            if self.cerebro.memoria:
+                self.cerebro.memoria.close()
+        return True
+
+
+def main():
+    if QGuiApplication.instance() is None and web_disponible():
+        try:
+            from PySide6.QtWebEngineQuick import QtWebEngineQuick
+
+            QtWebEngineQuick.initialize()
+        except ImportError:
+            pass
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+
+    app = QGuiApplication.instance() or QApplication([])
+    app.setApplicationName('RemIA')
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name('assets') / 'iconos' / 'remia.svg')))
+    ventana = Ventana()
+    if (not os.environ.get('REMIA_MODO_SEGURO') and sys.platform == 'win32'
+            and isinstance(app, QApplication) and QSystemTrayIcon.isSystemTrayAvailable()):
+        from .mascota import Mascota
+
+        try:
+            ventana.mascota = Mascota(ventana)
+        except (RuntimeError, OSError) as error:
+            ventana.avisarAvatar(f'Mascota de escritorio · {error}')
+        else:
+            app.setQuitOnLastWindowClosed(False)
+            ventana.mascota.cambiado.connect(ventana.mascotaCambiada)
+            ventana.mascotaCambiada.emit()
+    if not ventana.mascotaActiva or not ventana.avatarPlan.get('modelo'):
+        ventana.show()
+    return app.exec()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
