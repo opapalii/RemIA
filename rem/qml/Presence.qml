@@ -7,6 +7,7 @@ Rectangle {
     id: panel
     required property var rem
     property bool portada: false
+    property bool enEscena: false
     readonly property string fase: rem ? rem.fase : "lista"
     readonly property color acento: fase === "hablando" ? "#a9e7fb"
         : fase === "escuchando" ? "#ffc8e6"
@@ -23,7 +24,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: 6
-        height: panel.rem.avatarPlan.modelo && !panel.rem.mascotaActiva
+        height: panel.rem.avatarPlan.modelo && (panel.enEscena || !panel.rem.mascotaActiva)
                 ? width * (panel.portada ? 1 : .875) : 0
         CommandButton {
             anchors.centerIn: parent
@@ -38,7 +39,7 @@ Rectangle {
         anchors.fill: escenario
         active: panel.visible && panel.rem && panel.rem.gamingRender !== "suspendido" &&
                 !panel.rem.vestuario.abierto && !panel.rem.rendimiento.suspendido &&
-                !panel.rem.mascotaActiva && !!panel.rem.avatarPlan.modelo &&
+                (panel.enEscena || !panel.rem.mascotaActiva) && !!panel.rem.avatarPlan.modelo &&
                 panel.Window.window && panel.Window.window.visible && panel.Window.visibility !== Window.Minimized
         Component.onCompleted: setSource("LiveAvatar.qml", { rem: panel.rem })
         onStatusChanged: {

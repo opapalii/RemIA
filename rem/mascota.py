@@ -403,7 +403,7 @@ class Mascota(QObject):
     def actualizar_escritorio(self):
         pantalla = self._pantalla()
         gaming = self.comportamiento.opciones['modo'] == 'gaming'
-        pausa = (not self.rem.avatarPlan.get('modelo') or self.rem.gamingRender == 'suspendido'
+        pausa = (self.rem._escena_visible or not self.rem.avatarPlan.get('modelo') or self.rem.gamingRender == 'suspendido'
                  or ((gaming or self.opciones['pantalla_completa']) and self.escritorio.pantalla_completa(pantalla)))
         if pausa:
             self._pausada = True

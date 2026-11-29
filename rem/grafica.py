@@ -66,10 +66,12 @@ class Ventana(QObject):
     centroSolicitado = Signal(int)
     gamingCambiado = Signal()
     expresionCambiada = Signal()
+    personajeCambiado = Signal()
 
     def __init__(self):
         super().__init__()
         self.mascota = None
+        self._escena_visible = False
         self.eventos = EventBus()
         self.personaje = Personaje(self.eventos)
         self._pauta = None
@@ -435,6 +437,12 @@ class Ventana(QObject):
     def mascotaDisponible(self):
         return self.mascota is not None
 
+    @Slot(bool)
+    def mostrarEscena(self, visible):
+        self._escena_visible = visible
+        if self.mascota and self.mascota.activa:
+            self.mascota.actualizar_escritorio()
+
     @Slot()
     def menuMascota(self):
         if self.mascota is not None:
@@ -610,6 +618,25 @@ class Ventana(QObject):
     @Property(str, notify=estadoCambiado)
     def actividadPersonaje(self):
         return self.personaje.objetivo if self._fase == 'lista' else self.personaje.actividad
+
+    @Property('QVariantMap', notify=personajeCambiado)
+    def opcionesPersonaje(self):
+        return dict(self.cfg['personaje'])
+
+    @Slot(str, bool)
+    def cambiarPersonaje(self, clave, valor):
+        if clave not in self.cfg['personaje'] or type(self.cfg['personaje'][clave]) is not bool:
+            return
+        nueva = dict(self.cfg['personaje'], **{clave: valor})
+        if clave == 'escena':
+            nueva['escena_elegida'] = True
+        try:
+            config.guardar(dict(self.cfg, personaje=nueva))
+        except OSError as error:
+            self.mostrar_estado(str(error), 'aviso')
+            return
+        self.cfg['personaje'] = nueva
+        self.personajeCambiado.emit()
 
     @Slot(str)
     def agregar_texto(self, texto):

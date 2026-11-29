@@ -34,6 +34,7 @@ PREDETERMINADA = {
     "vestuario": {"modelos": [], "seleccionado": "", "automatico": False, "por_modo": {}, "horarios": []},
     "rendimiento": {"perfil": "equilibrado"},
     "expresion": dict(EXPRESION),
+    "personaje": {"escena": True, "escena_elegida": False},
     "vision": {"ventana": False, "pantalla": False, "imagen": False},
     "gaming": {"activado": False, "atajo": "Ctrl+Alt+F9", "perfiles": []},
     "mascota": {"activa": True, "siempre": True, "ancho": 236, "paseo": True,

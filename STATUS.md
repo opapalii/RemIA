@@ -388,3 +388,6 @@ Se ejecutó el punto de entrada de la CLI de RemIA con su configuración habitua
 
 El escritorio consume eventos de turno, fase y expresión en un motor narrativo local. El retrato muestra la actividad y los intereses temáticos evolucionan con la conversación. Con la memoria activa se conserva una fila SQLite al cerrar. La verificación incluyó Qt, persistencia temporal, nueve modelos en D3D11 y latencia de Kokoro. Véase [el plan y las mediciones](CHARACTER_LIFE_PLAN.md).
 
+## Character Life · Escena de diálogo
+
+El centro permite alternar la escena alrededor del Live2D y el historial tradicional. La escena usa los mismos turnos de teclado, dictado y voz. Se verificaron la transferencia del visor desde y hacia la mascota y las nueve variantes en una ventana Qt real con datos de prueba.

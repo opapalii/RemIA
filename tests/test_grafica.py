@@ -40,6 +40,24 @@ class PruebasGrafica(unittest.TestCase):
         self.ventana = grafica.Ventana()
         self.addCleanup(self.ventana.close)
 
+    def test_escena_reutiliza_turno_y_frase_de_audio(self):
+        from PySide6.QtQuick import QQuickItem
+        v = self.ventana
+        with mock.patch.object(self.grafica.config, 'guardar') as guardar:
+            v.cambiarPersonaje('escena', True)
+        self.assertTrue(guardar.call_args.args[0]['personaje']['escena'])
+        v.show()
+        caja = v.raiz.findChild(QQuickItem, 'dialogoPersonaje')
+        self.assertTrue(caja.isVisible())
+        v.chat.agregar('RemIA', 'Texto del historial')
+        v.fraseReproducida.emit('Frase de voz')
+        self.assertEqual(caja.property('contenido'), 'Frase de voz')
+        v.fraseReproducida.emit('')
+        self.assertEqual(caja.property('contenido'), 'Texto del historial')
+        caja.setProperty('saltado', True)
+        v.chat.iniciar_turno('Otro turno')
+        self.assertFalse(caja.property('saltado'))
+
     def test_eventos_del_turno_llegan_al_personaje(self):
         v = self.ventana
         self.assertTrue(v.enviar('¿Qué música encaja aquí?'))

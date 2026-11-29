@@ -9,6 +9,9 @@ ApplicationWindow {
     readonly property bool amplia: width >= 1040
     readonly property bool baja: height < 640
     readonly property bool vacia: historial.count === 0
+    readonly property bool escena: rem.opcionesPersonaje.escena && (!!rem.avatarPlan.modelo || rem.opcionesPersonaje.escena_elegida)
+    readonly property bool escenaVisible: escena && visible && visibility !== Window.Minimized
+    onEscenaVisibleChanged: if (rem) rem.mostrarEscena(escenaVisible)
     readonly property int margen: amplia ? 24 : 16
 
     title: "RemIA"
@@ -210,6 +213,15 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
 
+                CommandButton {
+                    text: ventana.escena ? "Historial" : "Escena"
+                    glyph: "chat"
+                    onClicked: {
+                        const activar = !ventana.escena
+                        rem.cambiarPersonaje("escena", activar)
+                    }
+                }
+
                 Rectangle {
                     implicitWidth: conexionTexto.implicitWidth + 34
                     implicitHeight: 30
@@ -243,7 +255,7 @@ ApplicationWindow {
                 objectName: "sala"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                readonly property bool verRetrato: ventana.amplia || ventana.vacia
+                readonly property bool verRetrato: ventana.escena || ventana.amplia || ventana.vacia
                 radius: 25
                 border.color: "#e7e0f3"
                 border.width: 1
@@ -272,17 +284,23 @@ ApplicationWindow {
                     objectName: "presencia"
                     rem: ventana.rem
                     portada: ventana.vacia
+                    enEscena: ventana.escenaVisible
                     visible: sala.verRetrato
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
+                    anchors.verticalCenter: ventana.escena ? undefined : parent.verticalCenter
+                    anchors.top: ventana.escena ? parent.top : undefined
+                    anchors.topMargin: 8
+                    anchors.horizontalCenter: ventana.escena ? parent.horizontalCenter : undefined
+                    anchors.right: ventana.escena ? undefined : parent.right
                     anchors.rightMargin: ventana.amplia ? 34 : 18
-                    width: Math.min(308 + Math.max(0, sala.width - 1152) * .2, sala.height - 91,
-                                    sala.width * (ventana.amplia ? .31 : .36))
+                    width: ventana.escena ? Math.max(100, Math.min(sala.width * .6, sala.height * .64))
+                           : Math.min(308 + Math.max(0, sala.width - 1152) * .2, sala.height - 91,
+                                      sala.width * (ventana.amplia ? .31 : .36))
                     height: implicitHeight
                 }
 
                 Item {
                     id: centro
+                    visible: !ventana.escena
                     anchors.fill: parent
                     anchors.rightMargin: sala.verRetrato ? presencia.width + (ventana.amplia ? 59 : 32) : 0
                     anchors.margins: 1
@@ -396,6 +414,16 @@ ApplicationWindow {
                         glyph: "abajo"
                         onClicked: historial.irAlFinal()
                     }
+                }
+                Dialogo {
+                    rem: ventana.rem
+                    mensajes: ventana.mensajes
+                    visible: ventana.escena
+                    anchors.bottom: parent.bottom
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottomMargin: 8
+                    width: Math.min(parent.width - 32, 760)
+                    height: Math.min(parent.height * .42, 175)
                 }
             }
 

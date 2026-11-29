@@ -1,6 +1,6 @@
 """Modelo del chat y envolvente de voz para Qt Quick."""
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QTimer
+from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, QTimer, Signal
 from PySide6.QtGui import QTextCursor, QTextDocument, QTextFormat
 
 
@@ -28,6 +28,7 @@ def markdown(texto):
 
 
 class Conversacion(QAbstractListModel):
+    ultimaCambiada = Signal()
     roles = {257: b'autor', 258: b'mensaje', 259: b'formato'}
 
     def __init__(self, parent=None):
@@ -40,6 +41,11 @@ class Conversacion(QAbstractListModel):
 
     def roleNames(self):
         return self.roles
+
+    @Property('QVariantMap', notify=ultimaCambiada)
+    def ultima(self):
+        autor, texto, _ = self.filas[-1] if self.filas else ('RemIA', '', '')
+        return dict(autor=autor, texto=texto, fila=len(self.filas))
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.filas)
@@ -54,6 +60,7 @@ class Conversacion(QAbstractListModel):
         self.beginInsertRows(QModelIndex(), fila, fila)
         self.filas.append((autor, texto, formato))
         self.endInsertRows()
+        self.ultimaCambiada.emit()
         return fila
 
     def iniciar_turno(self, texto):
@@ -80,6 +87,7 @@ class Conversacion(QAbstractListModel):
         self.filas[self.actual] = ('RemIA', texto, formato)
         indice = self.index(self.actual, 0)
         self.dataChanged.emit(indice, indice, [258, 259])
+        self.ultimaCambiada.emit()
 
     def terminar(self):
         self.timer.stop()
