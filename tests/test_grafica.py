@@ -40,6 +40,17 @@ class PruebasGrafica(unittest.TestCase):
         self.ventana = grafica.Ventana()
         self.addCleanup(self.ventana.close)
 
+    def test_eventos_del_turno_llegan_al_personaje(self):
+        v = self.ventana
+        self.assertTrue(v.enviar('¿Qué música encaja aquí?'))
+        self.assertEqual(v.personaje.contexto[-1], 'música')
+        v.mostrar_estado('Escucha', 'escuchando')
+        self.assertEqual(v.actividadPersonaje, 'Escuchando')
+        v.mostrar_estado('Lista')
+        self.assertEqual(v.actividadPersonaje, 'Explorando música')
+        v.hablante.esperando.return_value = False
+        v.terminar()
+
     def test_streaming_y_markdown_solo_en_respuestas(self):
         chat = self.ventana.chat
         chat.iniciar_turno('Hola <Rem> **literal**')

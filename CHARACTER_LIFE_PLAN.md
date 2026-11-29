@@ -1,0 +1,21 @@
+# RemIA 2.0 · Character Life
+
+El personaje interpreta un papel de ficción. Su energía describe el ritmo de la escena. Nunca necesita compañía, atención ni cuidados del usuario. El punto de restauración del código es `41896bc`. Para consultarlo por separado, usar `git worktree add --detach ../RemIA-base 41896bc`. Los datos y modelos locales se conservan por separado.
+
+| Fase | Integración y decisión | Criterio de aceptación |
+| --- | --- | --- |
+| 1 · Personaje | EventBus síncrono en el hilo de Qt recibe turnos, fases y pautas. Motor Python con reloj monotónico, contexto categórico acotado y una fila SQLite opcional. | Dos sesiones recuperan el estado. La espera relaja los valores. Una ráfaga de eventos nunca rebasa sus límites. Cero llamadas a Ollama para simular el personaje. |
+| 2 · Diálogo | Una escena QML consume el mismo modelo de conversación y las frases de TTS. El compositor y el historial siguen disponibles. | Alternar modos durante una respuesta, avanzar el texto y dictar sin perder contenido ni duplicar audio. |
+| 3 · Live2D | Resolver intención semántica contra parámetros, expresiones, zonas y movimientos del modelo cargado. La pauta de voz tiene prioridad. | Probar las nueve variantes con mirada, Tap, boca y clips ausentes. Ninguna recarga por cambio de emoción. |
+| 4 · Iniciativa y entorno | Temporizador de baja frecuencia y reglas locales. Inactividad dentro de RemIA. Lecturas de entorno optativas. Bloquear propuestas durante voz, escritura, pantalla completa o concentración. | Una propuesta sin respuesta queda en silencio. Cancelación inmediata y cero generaciones de fondo. |
+| 5 · Continuidad | Extender recuerdos y resúmenes de SQLite con tipos episódicos y recuperación selectiva. La memoria del usuario se administra aparte del estado ficticio. | Reabrir una base antigua, deduplicar proyectos y pendientes, consultar, corregir, borrar y apagar la recuperación. |
+| 6 · Escritorio | Reutilizar Mascota y su bandeja, bocadillo y suspensión. Persistir geometría por monitor, recuperar el acceso tras activar click-through. | Alternar centro, vestuario y escritorio con un solo modelo activo. Recuperar una posición válida tras desconectar un monitor. |
+| 7 · Estabilidad | Repetir la suite y el banco Qt existente en copias aisladas. Comparar CPU de procesos, RAM, VRAM global, FPS presentados y tiempo hasta primer audio. | Registrar condiciones, muestras y caídas individuales. Conservar D3D11 y verificar una sesión prolongada y cancelaciones consecutivas. |
+
+Los trabajadores de voz y generación notifican al controlador por señales Qt. El motor recibe eventos ya entregados al hilo gráfico. Las decisiones del personaje solo afectan a su interpretación. Los permisos y las herramientas siguen bajo el control de sus servicios. Las dependencias externas de la escena siguen siendo PySide6 y los recursos Live2D locales. El motor y su persistencia usan la biblioteca estándar.
+
+### Validación de la fase 1
+
+Suite en la raíz con Python 3.15 y Qt: 469 aprobadas y 11 omitidas; se ejecutó además la nueva integración gráfica junto con las tres pruebas del motor. En la copia de referencia bajo una carpeta oculta, la búsqueda segura rechazó la raíz temporal de su propia prueba. La misma prueba pasó desde la raíz normal. WebEngine avisó de un contexto compartido en la suite sin pantalla.
+
+En la GTX 1650, las nueve variantes cargaron con Direct3D 11. Qt presentó entre 29,82 y 30,30 FPS antes y entre 29,70 y 30,33 después (muestras breves). En la primera carga clásica, antes → después: 486 → 487 ms, CPU de un núcleo 40,6 → 30,4 %, RAM del árbol Qt 374,2 → 374,3 MiB y VRAM global 1172 → 1178 MiB. Se verificaron boca y expresión con envolvente sintética. En seis turnos de texto fijo con Kokoro residente y altavoz simulado, la mediana al primer audio fue 0,845 → 0,865 s. Estas diferencias pequeñas en muestras breves no establecen una tendencia.

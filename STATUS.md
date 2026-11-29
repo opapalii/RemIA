@@ -384,3 +384,7 @@ Se ejecutó el punto de entrada de la CLI de RemIA con su configuración habitua
 - **GPU.** El registro confirma que CUDA cargó 15 de 33 capas en la GTX 1650. `ollama ps` indicó 50 % CPU y 50 % GPU. `/api/ps` atribuyó al modelo 1 878 995 761 bytes de VRAM (1792 MiB) de 3 741 424 021 bytes residentes en total.
 - **Memoria del equipo.** En 341 muestras sin errores, la RAM usada pasó de 8469 a un pico de 11 570 MiB sobre 16 022 MiB (+3101 MiB). La VRAM usada pasó de 1425 a 3508 MiB sobre 4096 MiB (+2083 MiB). Los incrementos corresponden al equipo durante la prueba.
 - **Personalidad.** Rem se presentó por su nombre y habló en femenino, mostró el toque felino, respondió con empatía y retomó el tema del juego. Copió literalmente el ejemplo de aburrimiento del prompt, repitió «remar» al plantear el juego y usó «mija» y un emoji felino al responder al mal día. El resultado confirma la identidad y el hilo, con desviaciones del español de España y del tono serio configurados.
+## Character Life · Fase 1
+
+El escritorio consume eventos de turno, fase y expresión en un motor narrativo local. El retrato muestra la actividad y los intereses temáticos evolucionan con la conversación. Con la memoria activa se conserva una fila SQLite al cerrar. La verificación incluyó Qt, persistencia temporal, nueve modelos en D3D11 y latencia de Kokoro. Véase [el plan y las mediciones](CHARACTER_LIFE_PLAN.md).
+

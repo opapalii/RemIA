@@ -15,7 +15,8 @@ from PySide6.QtQuickControls2 import QQuickStyle
 
 from . import config
 from .acciones import RegistroAcciones
-from .arquitectura import crear_proveedor
+from .arquitectura import EventBus, crear_proveedor
+from .personaje import Personaje
 from .cerebro import Cerebro
 from .cli import AppRem, _abrir_memoria
 from .comportamiento import FRECUENCIAS, MODOS, ajustes_validos
@@ -69,6 +70,8 @@ class Ventana(QObject):
     def __init__(self):
         super().__init__()
         self.mascota = None
+        self.eventos = EventBus()
+        self.personaje = Personaje(self.eventos)
         self._pauta = None
         self._expresion_seria = False
         self._pausa_expresion = QTimer(self, interval=1800, singleShot=True)
@@ -102,6 +105,7 @@ class Ventana(QObject):
         if self.cfg['memoria']['activada']:
             try:
                 self.cerebro.memoria = _abrir_memoria(self.cfg)
+                self.personaje.restaurar(self.cerebro.memoria.estado_personaje())
             except Exception as e:
                 avisos.append('No he podido abrir la memoria: ' + str(e))
 
@@ -233,6 +237,8 @@ class Ventana(QObject):
     def _mostrar_pauta(self, pauta):
         if self._pauta != pauta:
             self._pauta = pauta
+            if pauta:
+                self.eventos.publicar('pauta', estado=pauta.estado)
             self.expresionCambiada.emit()
 
     @Slot(object)
@@ -598,7 +604,12 @@ class Ventana(QObject):
     @Slot(str, str)
     def mostrar_estado(self, texto, fase='lista'):
         self._estado, self._fase = texto, fase
+        self.eventos.publicar('fase', fase=fase)
         self.estadoCambiado.emit()
+
+    @Property(str, notify=estadoCambiado)
+    def actividadPersonaje(self):
+        return self.personaje.objetivo if self._fase == 'lista' else self.personaje.actividad
 
     @Slot(str)
     def agregar_texto(self, texto):
@@ -641,6 +652,8 @@ class Ventana(QObject):
                 return
         self.espera_voz.stop()
         self.ocupada = True
+        if not vision:
+            self.eventos.publicar('turno', texto=texto)
         cancelacion = self.cancelacion = Cancelacion()
         turno = self._turno_audio = time.monotonic()
         self._primer_audio = False
@@ -891,6 +904,7 @@ class Ventana(QObject):
         try:
             if memoria and anterior is None:
                 nueva = _abrir_memoria(self.cfg)
+                estado_guardado = nueva.estado_personaje()
             nueva_cfg['memoria']['activada'] = memoria
             nueva_cfg['salida'].update(activada=salida, proveedor=motor, kokoro_pitch=tono,
                                       kokoro_velocidad=velocidad)
@@ -910,6 +924,8 @@ class Ventana(QObject):
             self._pauta, self._expresion_seria = None, False
             self.expresionCambiada.emit()
         self.cerebro.memoria = nueva if memoria else None
+        if memoria and anterior is None:
+            self.personaje.restaurar(estado_guardado)
         if anterior and not memoria:
             self.cerebro.reiniciar()
             anterior.close()
@@ -937,7 +953,12 @@ class Ventana(QObject):
             self._rendimiento.cerrar()
             self.hablante.cerrar()
             if self.cerebro.memoria:
-                self.cerebro.memoria.close()
+                try:
+                    self.cerebro.memoria.guardar_personaje(self.personaje.guardar())
+                except Exception as error:
+                    self.chat.agregar('Aviso', f'No se pudo guardar el personaje: {error}')
+                finally:
+                    self.cerebro.memoria.close()
         return True
 
 

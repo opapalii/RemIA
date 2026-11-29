@@ -93,7 +93,7 @@ Rectangle {
                         case "pensando": return "Procesando"
                         case "cancelando": return "Cancelando"
                         case "aviso": return "Aviso de voz"
-                        default: return "Lista"
+                        default: return panel.rem.actividadPersonaje
                         }
                     }
                     color: panel.acento

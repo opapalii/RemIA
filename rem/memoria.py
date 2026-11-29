@@ -9,6 +9,7 @@ from functools import wraps
 from pathlib import Path
 from threading import RLock
 import hashlib
+import json
 import re
 import sqlite3
 from typing import List, Optional, Sequence
@@ -208,6 +209,11 @@ class SQLiteMemoryService:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS character_state (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                state TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_memories_kind_active
                 ON memories(kind, active);
             CREATE INDEX IF NOT EXISTS idx_memories_category
@@ -221,6 +227,21 @@ class SQLiteMemoryService:
             """
         )
         conexion.commit()
+
+    @_serializar
+    def estado_personaje(self):
+        fila = self._conexion_activa().execute("SELECT state FROM character_state WHERE id=1").fetchone()
+        try:
+            return json.loads(fila[0]) if fila else {}
+        except ValueError:
+            return {}
+
+    @_serializar
+    def guardar_personaje(self, estado):
+        conexion = self._conexion_activa()
+        with conexion:
+            conexion.execute("INSERT OR REPLACE INTO character_state VALUES (1, ?)",
+                             (json.dumps(estado, allow_nan=False),))
 
     def _migrar_claves_explicitas(self):
         """Conserva las filas antiguas y usa el dato más reciente de cada clave."""
