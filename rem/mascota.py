@@ -304,14 +304,6 @@ class Mascota(QObject):
         self.cambiado.emit()
 
     @Slot()
-    def reaccionar(self):
-        self.rem.rendimiento.despertar()
-        self.comportamiento.actividad()
-        if not self.rem.contextoSerio:
-            self.reaccion.emit('clic')
-        self.cambiado.emit()
-
-    @Slot()
     def iniciarArrastre(self):
         self._movimiento.stop()
         self._caminando = False

@@ -17,6 +17,10 @@ _NOMBRES_EXPRESIVOS = {
     'concentracion': ('concentracion', 'concentrada', 'focused', 'focus', 'serious'),
     'diversion': ('diversion', 'divertida', 'amused', 'laugh', 'playful'),
     'neutral': ('neutral', 'neutralidad', 'normal'),
+    'confusion': ('confusion', 'confundida', 'confused'),
+    'pensativa': ('pensativa', 'thinking', 'thoughtful'),
+    'cansancio': ('cansancio', 'cansada', 'tired'),
+    'entusiasmo': ('entusiasmo', 'entusiasmada', 'excited'),
 }
 
 

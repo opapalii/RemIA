@@ -18,7 +18,7 @@ class PruebasPersonaje(unittest.TestCase):
             self.bus.publicar('turno', texto='¿Seguimos con el proyecto?')
         self.assertEqual(len(self.rem.contexto), 6)
         self.assertEqual(self.rem.objetivo, 'Explorando proyectos')
-        self.assertEqual(self.rem.emocion, 'curiosidad')
+        self.assertEqual(self.rem.emocion, 'cansancio')
         self.assertEqual(self.rem.niveles['curiosidad'], 100)
         self.t += 300
         self.bus.publicar('fase', fase='escuchando')

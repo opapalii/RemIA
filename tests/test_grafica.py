@@ -40,6 +40,17 @@ class PruebasGrafica(unittest.TestCase):
         self.ventana = grafica.Ventana()
         self.addCleanup(self.ventana.close)
 
+    def test_toque_respeta_turno_y_pausa_sin_iniciar_voz(self):
+        v = self.ventana
+        v.hablante.esperando.return_value = False
+        self.assertTrue(v.tocarPersonaje('cabeza'))
+        self.assertFalse(v.tocarPersonaje('cuerpo'))
+        self.assertEqual(v.chat.rowCount(), 1)
+        v._ultimo_toque = float('-inf')
+        v.ocupada = True
+        self.assertFalse(v.tocarPersonaje('cuerpo'))
+        self.assertIsNone(v.cancelacion)
+
     def test_escena_reutiliza_turno_y_frase_de_audio(self):
         from PySide6.QtQuick import QQuickItem
         v = self.ventana

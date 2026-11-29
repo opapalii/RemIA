@@ -48,6 +48,20 @@ Rectangle {
         }
     }
 
+    MouseArea {
+        anchors.fill: escenario
+        enabled: live.item && live.item.lista
+        hoverEnabled: enabled && panel.rem.opcionesPersonaje.mirada
+        onPositionChanged: function(e) {
+            if (hoverEnabled) {
+                live.item.miradaLocal = Qt.point(2 * e.x / width - 1, 1 - 2 * e.y / height)
+                live.item.estado()
+            }
+        }
+        onExited: if (live.item) { live.item.miradaLocal = Qt.point(0, 0); live.item.estado() }
+        onClicked: function(e) { if (live.item) live.item.tocar(e.x, e.y) }
+    }
+
     Rectangle {
         anchors.fill: parent
         radius: panel.radius

@@ -92,8 +92,10 @@ Window {
         onClicked: function(evento) {
             if (evento.button === Qt.RightButton)
                 mascota.control.menu()
-            else if (!arrastrando)
-                mascota.control.reaccionar()
+            else if (!arrastrando) {
+                mascota.rem.rendimiento.despertar()
+                if (live.item) live.item.tocar(evento.x, evento.y)
+            }
         }
         onDoubleClicked: function(evento) {
             if (evento.button === Qt.LeftButton)

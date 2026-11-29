@@ -48,7 +48,16 @@ class Personaje:
         for clave, delta in [('energia', -2), ('curiosidad', 6 if '?' in texto else 2),
                              ('concentracion', 5 if tema == 'proyectos' else 1)]:
             self.niveles[clave] = max(0, min(100, self.niveles[clave] + delta))
-        self.emocion = 'curiosidad' if '?' in texto else 'concentracion' if tema == 'proyectos' else 'neutral'
+        if self.niveles['energia'] < 25:
+            self.emocion = 'cansancio'
+        elif re.search(r'\b(no entiendo|me confunde)\b', texto):
+            self.emocion = 'confusion'
+        elif self.niveles['curiosidad'] > 70 and tema != 'charla':
+            self.emocion = 'entusiasmo'
+        elif '?' in texto:
+            self.emocion = 'curiosidad'
+        else:
+            self.emocion = 'concentracion' if tema == 'proyectos' else 'pensativa'
 
     def fase(self, evento):
         self.evolucionar()

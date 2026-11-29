@@ -72,6 +72,7 @@ class Ventana(QObject):
         super().__init__()
         self.mascota = None
         self._escena_visible = False
+        self._ultimo_toque = float('-inf')
         self.eventos = EventBus()
         self.personaje = Personaje(self.eventos)
         self._pauta = None
@@ -224,6 +225,10 @@ class Ventana(QObject):
 
     @Property('QVariantMap', notify=expresionCambiada)
     def expresionVisual(self):
+        if (not self._pauta and self._fase == 'pensando' and self.personaje.contexto
+                and not self.contextoSerio and self.cfg['expresion']['activada']):
+            return dict(estado=self.personaje.emocion, intensidad=self.cfg['expresion']['intensidad'] / 200,
+                        seria=False)
         return dict(estado=self._pauta.estado if self._pauta else '',
                     intensidad=self._pauta.intensidad if self._pauta else 0,
                     seria=self._expresion_seria)
@@ -622,6 +627,18 @@ class Ventana(QObject):
     @Property('QVariantMap', notify=personajeCambiado)
     def opcionesPersonaje(self):
         return dict(self.cfg['personaje'])
+
+    @Slot(str, result=bool)
+    def tocarPersonaje(self, zona):
+        ahora = time.monotonic()
+        if (zona not in ('cabeza', 'cuerpo') or self.ocupada or self.manos or self.hablando
+                or self._fase != 'lista' or self.hablante.esperando() or self.contextoSerio or self.gamingRender
+                or not self.cfg['personaje']['gestos'] or ahora - self._ultimo_toque < 8):
+            return False
+        self._ultimo_toque = ahora
+        frase = '¡Orejas atentas!' if zona == 'cabeza' else '¡Aquí estoy!'
+        self.chat.agregar('RemIA', frase)
+        return True
 
     @Slot(str, bool)
     def cambiarPersonaje(self, clave, valor):

@@ -391,3 +391,6 @@ El escritorio consume eventos de turno, fase y expresión en un motor narrativo 
 ## Character Life · Escena de diálogo
 
 El centro permite alternar la escena alrededor del Live2D y el historial tradicional. La escena usa los mismos turnos de teclado, dictado y voz. Se verificaron la transferencia del visor desde y hacia la mascota y las nueve variantes en una ventana Qt real con datos de prueba.
+## Character Life · Expresión e interacción
+
+En la escena y en el escritorio, un toque compatible activa un gesto y una frase local con ocho segundos de pausa entre toques. La mirada y las reacciones se configuran en Ajustes → Avatar. Las capas de expresión aprovechan los parámetros que declara cada modelo.

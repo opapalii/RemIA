@@ -22,3 +22,6 @@ En la GTX 1650, las nueve variantes cargaron con Direct3D 11. Qt presentó entre
 ### Validación de la fase 2
 
 Con el modelo configurado, el centro abre la escena. **Historial** muestra el chat y **Escena** vuelve al diálogo. La elección se guarda en la configuración local. La mascota cede el visor mientras se muestra la escena y lo recupera al cerrar el centro. En una ventana Qt real se alternaron escritorio y escena, se cargaron nueve variantes y se comprobó el texto de una frase de voz simulada. Los ocho cambios posteriores a la primera carga tardaron entre 95 y 121 ms. La prueba comprobó un visor listo en el centro y ninguno en la mascota, y la situación inversa al cerrar. Se repitieron 26 pruebas gráficas y del personaje después de corregir el diálogo inicial vacío.
+### Validación de la fase 3
+
+Se ejecutó un toque central desde QML en cada una de las nueve variantes y se comprobó la llegada de la respuesta al diálogo. Con áreas declaradas se consulta el hit-test del modelo; sin ellas se usa su rectángulo y el gesto corporal disponible. No se asignan regiones de cabeza ficticias. El banco WebGL presentó entre 29,68 y 30,38 FPS en las nueve primeras cargas a 30 FPS. La prueba gráfica cubre el bloqueo de clics repetidos y de clics durante un turno.

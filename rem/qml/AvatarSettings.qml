@@ -30,6 +30,16 @@ ColumnLayout {
         return !error
     }
     spacing: 9
+    Switch {
+        text: "Seguir el cursor con la mirada"
+        checked: panel.rem.opcionesPersonaje.mirada
+        onClicked: panel.rem.cambiarPersonaje("mirada", checked)
+    }
+    Switch {
+        text: "Reaccionar al tocar el avatar"
+        checked: panel.rem.opcionesPersonaje.gestos
+        onClicked: panel.rem.cambiarPersonaje("gestos", checked)
+    }
     CommandButton {
         text: "Opciones de la mascota de escritorio"
         visible: panel.rem && panel.rem.mascotaDisponible

@@ -17,6 +17,15 @@ WebEngineView {
     property string runtimeActual: ""
     property string estadoPendiente: ""
     property string ultimoEstado: ""
+    property point miradaLocal: Qt.point(0, 0)
+    function tocar(x, y) {
+        if (!lista || vistaVestuario || !rem.opcionesPersonaje.gestos) return
+        const previo = ticket
+        runJavaScript("zonaRemIA(" + x / width + "," + y / height + ")", function(zona) {
+            if (lista && previo === ticket && zona && rem.tocarPersonaje(zona))
+                runJavaScript(zona === "cabeza" ? "reaccionRemIA('cabeza')" : "reaccionRemIA('clic')")
+        })
+    }
     readonly property url pagina: Qt.resolvedUrl("../assets/live2d/avatar.html")
 
     url: pagina
@@ -41,7 +50,7 @@ WebEngineView {
     function estado() {
         if (lista && rem && !vistaVestuario) {
             const fase = rem.hablando ? "hablando" : control ? control.estado : rem.fase
-            const mirada = control ? control.mirada : Qt.point(0, 0)
+            const mirada = rem.opcionesPersonaje?.mirada === false ? Qt.point(0, 0) : control ? control.mirada : miradaLocal
             const datos = [fase, rem.nivel, mirada.x, mirada.y,
                            rem.gamingRender === "reducido" || (!!control && control.ahorro),
                            !rem.gamingRender && !rem.contextoSerio && (!control || control.espontanea),
@@ -179,6 +188,7 @@ WebEngineView {
         function onVozCambiada() { lienzo.estado() }
         function onGamingCambiado() { lienzo.estado() }
         function onExpresionCambiada() { lienzo.estado() }
+        function onPersonajeCambiado() { lienzo.estado() }
     }
     Connections {
         target: lienzo.rem ? lienzo.rem.rendimiento : null

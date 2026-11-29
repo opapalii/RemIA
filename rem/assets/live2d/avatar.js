@@ -17,6 +17,10 @@ const cara = {
     concentracion: { ParamBrowLForm: -.27, ParamBrowRForm: -.27, ParamMouthForm: -.12, ParamAngleZ: -2 },
     diversion: { ParamEyeLSmile: .76, ParamEyeRSmile: .46, ParamMouthForm: .88, ParamAngleZ: 4 },
     neutral: {},
+    confusion: { ParamBrowLForm: -.4, ParamBrowRForm: .3, ParamAngleZ: 4 },
+    pensativa: { ParamAngleZ: -3, ParamMouthForm: -.12 },
+    cansancio: { ParamBrowLForm: -.25, ParamBrowRForm: -.25, ParamAngleZ: -2 },
+    entusiasmo: { ParamEyeLSmile: .6, ParamEyeRSmile: .6, ParamMouthForm: .85 },
 };
 let fase = "lista";
 let nivel = 0;
@@ -80,6 +84,14 @@ window.estadoRemIA = (estado, rms, x = 0, y = 0, bajoConsumo = false, animacionE
     topeRendimiento = Math.max(1, Math.min(60, Number(tope) || 60));
 };
 window.reaccionRemIA = (tipo = "clic") => { reaccion = tipo; };
+window.zonaRemIA = (x, y) => {
+    if (!avatar?.internalModel || !app) return "";
+    const px = x * app.screen.width, py = y * app.screen.height;
+    if (!avatar.getBounds().contains(px, py)) return "";
+    const zonas = avatar.hitTest(px, py);
+    if (zonas.some(z => /head|face|cabeza/i.test(z))) return "cabeza";
+    return zonas.length || !Object.keys(avatar.internalModel.hitAreas).length ? "cuerpo" : "";
+};
 
 function cargarScript(url) {
     return new Promise((resolve, reject) => {
@@ -359,8 +371,8 @@ async function cargarModelo({ modelo, scripts, fps, expresiones: expresionesAuto
                     faseAnterior = fase;
                 }
                 if (reaccion) {
-                    if (reaccion === "clic" && !pauta.seria)
-                        animar(["tap", "tap@body", "tap_body"]);
+                    if ((reaccion === "clic" || reaccion === "cabeza") && !pauta.seria)
+                        animar(reaccion === "cabeza" ? ["taphead", "tap_head", "tap"] : ["tap", "tap@body", "tap_body"]);
                     else if (espontanea && (fase === "lista" || fase === "descanso")) {
                         if (reaccion === "idle") {
                             if (!animar(["stretch", "lookaround", "yawn", "idle2", "idle3"], true))
