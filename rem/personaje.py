@@ -20,15 +20,18 @@ ACTIVIDADES = {'pensando': 'Ordenando ideas', 'hablando': 'Conversando',
 class Personaje:
     def __init__(self, bus, reloj=time.monotonic):
         self.reloj = reloj
-        self.ultima = reloj()
+        self.reiniciar()
+        bus.suscribir('turno', self.turno)
+        bus.suscribir('fase', self.fase)
+        bus.suscribir('pauta', self.pauta)
+
+    def reiniciar(self):
+        self.ultima = self.reloj()
         self.niveles = dict(BASE)
         self.intereses = dict.fromkeys(TEMAS, 0)
         self.contexto = deque(maxlen=6)
         self.actividad = ACTIVIDADES['lista']
         self.emocion = 'neutral'
-        bus.suscribir('turno', self.turno)
-        bus.suscribir('fase', self.fase)
-        bus.suscribir('pauta', self.pauta)
 
     def evolucionar(self):
         ahora = self.reloj()

@@ -15,6 +15,29 @@ from rem.memoria import SQLiteMemoryService
 
 
 class PruebasMemoriaConsola(unittest.TestCase):
+    def test_episodio_entre_sesiones_deduplicado_editable_y_opcional(self):
+        from rem.cerebro import Cerebro
+        cfg = copy.deepcopy(config.PREDETERMINADA)
+        cfg['memoria']['activada'] = cfg['personaje']['episodios'] = True
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / 'episodios.sqlite3'
+            with SQLiteMemoryService(ruta) as memoria:
+                cerebro = Cerebro(cfg, None, None, memoria=memoria)
+                for nota in ('Probar el capítulo dos', 'probar el capítulo dos.'):
+                    cerebro.responder('Guarda como pendiente: ' + nota)
+                self.assertEqual(len(memoria.listar_recuerdos()), 1)
+            with SQLiteMemoryService(ruta) as memoria:
+                cerebro = Cerebro(cfg, None, None, memoria=memoria)
+                self.assertIn('capítulo dos', cerebro.responder('¿Dónde lo dejamos?')['texto'])
+                self.assertTrue(cerebro._recuerdos_contextuales('capítulo', None))
+                cfg['personaje']['episodios'] = False
+                self.assertFalse(cerebro._recuerdos_contextuales('capítulo', None))
+                cfg['personaje']['episodios'] = True
+                cerebro.responder('Actualiza el recuerdo sobre capítulo a probar el final')
+                self.assertIn('el final', cerebro.responder('¿Dónde lo dejamos?')['texto'])
+                cerebro.responder('Borra el recuerdo sobre probar el final')
+                self.assertFalse(memoria.listar_recuerdos())
+
     def test_busqueda_para_borrar_trata_comodines_como_texto(self):
         with SQLiteMemoryService(":memory:") as servicio:
             servicio.recordar("descuento", "20%")

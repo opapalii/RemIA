@@ -397,3 +397,6 @@ En la escena y en el escritorio, un toque compatible activa un gesto y una frase
 ## Character Life · Iniciativa
 
 Hay propuestas contextuales opcionales en la escena, el chat y los bocadillos del escritorio. Están desactivadas de inicio. En Ajustes → Avatar se puede permitir la hora, la batería y carga de CPU, o la reacción visual al cambio de ventana. La política de no insistir, el límite por sesión y la prioridad del borrador tienen pruebas específicas.
+## Character Life · Continuidad
+
+Con memoria local y episódica activadas, «Guarda como pendiente: probar el capítulo dos» y «¿Dónde lo dejamos?» permiten retomar trabajo entre sesiones. Los episodios admiten corrección y borrado por chat y comparten los filtros de datos sensibles de SQLite. La suite de iniciativa terminó con 474 aprobadas y 11 omitidas.

@@ -33,6 +33,7 @@ ColumnLayout {
     Label { text: "Personaje"; font.bold: true; color: Theme.tinta }
     Repeater {
         model: [
+            ["felino", "Estilo felino ocasional"],
             ["iniciativa", "Permitir propuestas ocasionales"],
             ["silencio", "No molestar"],
             ["reloj", "Usar hora y día en las propuestas"],
@@ -50,6 +51,11 @@ ColumnLayout {
         text: "Seguir el cursor con la mirada"
         checked: panel.rem.opcionesPersonaje.mirada
         onClicked: panel.rem.cambiarPersonaje("mirada", checked)
+    }
+    CommandButton {
+        text: "Restablecer intereses del personaje"
+        enabled: !panel.rem.enTurno
+        onClicked: panel.rem.reiniciarPersonaje()
     }
     Switch {
         text: "Reaccionar al tocar el avatar"

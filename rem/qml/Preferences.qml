@@ -395,6 +395,14 @@ Drawer {
                     visible: ajustes.pagina === 1
                     Layout.fillWidth: true
                     spacing: 8
+                    Switch {
+                        text: "Memoria episódica"
+                        checked: ajustes.rem.opcionesPersonaje.episodios
+                        onClicked: ajustes.rem.cambiarPersonaje("episodios", checked)
+                    }
+                    Ayuda {
+                        text: "Con la memoria local activa, escribe «Guarda como pendiente: probar el capítulo dos». También admite proyecto, conversación, acontecimiento y preferencia. Usa «¿Dónde lo dejamos?», «Actualiza el recuerdo sobre capítulo a probar el final» o «Borra el recuerdo sobre capítulo»."
+                    }
                     Encabezado { text: "Micrófono" }
                     Selector {
                         id: microfono

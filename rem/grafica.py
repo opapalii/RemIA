@@ -645,6 +645,19 @@ class Ventana(QObject):
     def opcionesPersonaje(self):
         return dict(self.cfg['personaje'])
 
+    @Slot()
+    def reiniciarPersonaje(self):
+        if self.ocupada:
+            return
+        self.personaje.reiniciar()
+        if self.cerebro.memoria:
+            try:
+                self.cerebro.memoria.guardar_personaje(self.personaje.guardar())
+            except Exception as error:
+                self.mostrar_estado(str(error), 'aviso')
+                return
+        self.mostrar_estado('Intereses y estado narrativo restablecidos')
+
     @Property(str, notify=propuestaCambiada)
     def propuesta(self):
         return self._propuesta

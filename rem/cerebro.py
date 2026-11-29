@@ -23,7 +23,7 @@ from .arquitectura import (
     OllamaProvider,
 )
 from .intenciones import Intencion, analizar, parsear_musica
-from .memoria import MemoriaError, clave_explicita
+from .memoria import CATEGORIAS_EPISODIO, MemoriaError, SQLiteMemoryService, clave_episodio, clave_explicita
 from .ollama import Cancelacion, OllamaError
 from .perfil import detectar_nombre
 from .rutinas import Resolutor, Rutina, describir_paso, ejecutar as ejecutar_rutina, proponer
@@ -62,6 +62,8 @@ def construir_sistema(nombre="", tono="normal", hechos=(), permitir_nombre=False
         espacio = 1400 - 2  # corchetes del array JSON
         for recuerdo in recuerdos:
             dato = {campo: getattr(recuerdo, campo, "") for campo in ("clave", "categoria", "valor")}
+            if getattr(recuerdo, 'origen', '') == 'episodio':
+                del dato['clave']
             if len(dato["valor"]) > 300:
                 dato["valor"] = dato["valor"][:299] + "…"
             fila = json.dumps(dato, ensure_ascii=False, sort_keys=True).replace(
@@ -113,7 +115,7 @@ _CONSULTA_MEMORIA_TODOS = re.compile(
 )
 _CONSULTA_MEMORIA_BUSQUEDA = re.compile(
     r"^\s*[¿?]?\s*(?:dime\s+qué\s+sabes\s+sobre|"
-    r"busca\s+lo\s+que\s+recuerdas\s+sobre)\s+(.+?)\s*[?!.]*\s*$",
+    r"qu[ée]\s+recuerdas\s+sobre|busca\s+lo\s+que\s+recuerdas\s+sobre)\s+(.+?)\s*[?!.]*\s*$",
     re.IGNORECASE | re.DOTALL,
 )
 _ACTUALIZAR_MEMORIA = re.compile(
@@ -263,10 +265,13 @@ class Cerebro:
         if not terminos:
             return ()
         encontrados, vistos = [], set()
+        filtros = {}
+        if isinstance(self.memoria, SQLiteMemoryService):
+            filtros['incluir_episodios'] = self.cfg.get('personaje', {}).get('episodios', False)
         try:
             for termino in list(dict.fromkeys(terminos))[:16]:
                 for recuerdo in self.memoria.buscar_recuerdos(
-                    termino, limite=limite - len(encontrados)
+                    termino, limite=limite - len(encontrados), **filtros
                 ):
                     identificador = getattr(recuerdo, "id", id(recuerdo))
                     if identificador not in vistos:
@@ -284,11 +289,12 @@ class Cerebro:
         """Guarda solo una orden inequívoca y devuelve una respuesta fija o None."""
         if _NEGACION_MEMORIA.search(texto) or _HIPOTESIS_MEMORIA.search(texto):
             return None
-        coincidencia = _PETICION_MEMORIA.match(texto)
+        episodio = re.fullmatch(r"\s*(?:guarda|anota) como (proyecto|pendiente|acontecimiento|preferencia|conversaci[oó]n)\s*:\s*(.+?)\s*", texto, re.I | re.S)
+        coincidencia = episodio or _PETICION_MEMORIA.match(texto)
         if not coincidencia:
             return None
-        contenido = coincidencia.group(1).strip()
-        if not contenido or "?" in contenido or contenido.endswith("..."):
+        contenido = coincidencia.group(2 if episodio else 1).strip()
+        if not contenido or (not episodio and ("?" in contenido or contenido.endswith("..."))):
             return None
         if self.memoria is None:
             mensaje = "No puedo guardar ese recuerdo porque la memoria no está disponible."
@@ -301,10 +307,15 @@ class Cerebro:
             if al_evento:
                 al_evento({"tipo": "aviso", "texto": mensaje})
             return mensaje
-        clave = clave_explicita(contenido)
+        if episodio and not self.cfg.get('personaje', {}).get('episodios'):
+            return 'Activa la memoria episódica en Ajustes → Sistema para guardar ese episodio.'
+        categoria = 'explicit'
+        if episodio:
+            categoria = next(c for c in CATEGORIAS_EPISODIO if sin_acentos(c) == sin_acentos(episodio.group(1)))
+        clave = clave_episodio(categoria, contenido) if episodio else clave_explicita(contenido)
         try:
             self.memoria.guardar_recuerdo(
-                clave, contenido, categoria="explicit", origen="user"
+                clave, contenido, categoria=categoria, origen="episodio" if episodio else "user"
             )
         except MemoriaError as error:
             mensaje = f"No he podido guardar ese recuerdo: {error}"
@@ -320,7 +331,8 @@ class Cerebro:
         """Responde mediante código a una consulta explícita de memoria."""
         consulta_general = _CONSULTA_MEMORIA_TODOS.match(texto)
         coincidencia = _CONSULTA_MEMORIA_BUSQUEDA.match(texto)
-        if not consulta_general and not coincidencia:
+        retomar = re.fullmatch(r"[¿ ]*(?:donde lo dejamos|retomemos el tema pendiente)[?.! ]*", sin_acentos(texto))
+        if not consulta_general and not coincidencia and not retomar:
             return None
         if self.memoria is None:
             mensaje = "No puedo consultar los recuerdos porque la memoria no está disponible."
@@ -343,6 +355,12 @@ class Cerebro:
         consulta = coincidencia.group(1).strip() if coincidencia else ""
         consulta = re.sub(r"^(?:mi|mis|el|la|los|las)\s+", "", consulta, flags=re.IGNORECASE)
         try:
+            if retomar:
+                if not self.cfg.get('personaje', {}).get('episodios'):
+                    return 'La memoria episódica está desactivada.'
+                pendientes = self.memoria.buscar_recuerdos('pendiente', categorias=['pendiente'], limite=1)
+                return ('Dejaste pendiente: ' + pendientes[0].valor if pendientes
+                        else 'Aún no hay un tema pendiente guardado.')
             recuerdos = (
                 self.memoria.buscar_recuerdos(consulta, limite=limite)
                 if consulta
@@ -674,11 +692,16 @@ class Cerebro:
         recuerdos = self._recuerdos_contextuales(texto, al_evento)
         permitir = bool(nombre) and self.gob.sin_nombre >= 3 and self.azar.random() < self.prob_nombre
         self.gob.nueva_respuesta(self.tono, permitir)
+        felino = self.cfg.get('personaje', {}).get('felino', True)
+        if not felino:
+            self.gob.max_marcas = self.gob.max_acc = 0
         sistema = construir_sistema(
             nombre, self.tono, intencion.hechos if intencion else (), permitir, recuerdos
         )
         if propuesta:
             sistema += "\nTu última propuesta opcional fue: " + propuesta
+        if not felino:
+            sistema += "\nEstilo elegido: conversación cotidiana sin coletillas ni gestos felinos."
         if self.en_juego:
             sistema += ("\nGaming: ayuda con accesibilidad, configuración, recursos del equipo y charla. "
                         "No des indicaciones competitivas en tiempo real ni operes el juego.")

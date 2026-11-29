@@ -97,6 +97,14 @@ def clave_explicita(contenido: str) -> str:
     return "hecho:" + hashlib.sha256(normalizado.encode("utf-8")).hexdigest()
 
 
+CATEGORIAS_EPISODIO = ('proyecto', 'pendiente', 'acontecimiento', 'preferencia', 'conversación')
+
+
+def clave_episodio(categoria, texto):
+    normalizado = ' '.join(texto.casefold().split()).rstrip('.!?')
+    return categoria + ':' + hashlib.sha256(normalizado.encode('utf-8')).hexdigest()
+
+
 def parece_sensible(clave: str, valor: str) -> bool:
     texto = f"{clave} {valor}".lower()
     return (
@@ -386,6 +394,7 @@ class SQLiteMemoryService:
     def buscar_recuerdos(
         self, consulta: str, *, limite: int = 5,
         categorias: Optional[Sequence[str]] = None,
+        incluir_episodios=True,
     ) -> List[Recuerdo]:
         consulta = self._texto("La consulta", consulta, _MAX_VALOR)
         if not isinstance(limite, int) or isinstance(limite, bool) or not 1 <= limite <= 100:
@@ -398,6 +407,8 @@ class SQLiteMemoryService:
         condiciones = ["active = 1",
                        "(key LIKE ? ESCAPE '!' OR value LIKE ? ESCAPE '!' OR category LIKE ? ESCAPE '!')"]
         parametros = [termino, termino, termino]
+        if not incluir_episodios:
+            condiciones.append("source != 'episodio'")
         if categorias:
             marcadores = ", ".join("?" for _ in categorias)
             condiciones.append(f"category IN ({marcadores})")
@@ -459,6 +470,8 @@ class SQLiteMemoryService:
                     nueva = clave_explicita(cambios["value"])
                     if fila["key"].startswith("hecho:") or (fila["key"].startswith("dato:") and nueva.startswith("dato:")):
                         cambios["key"] = nueva
+                if fila is not None and fila["source"] == "episodio":
+                    cambios["key"] = clave_episodio(cambios.get("category", fila["category"]), cambios["value"])
             asignaciones = ", ".join(f"{campo} = ?" for campo in cambios)
             parametros = list(cambios.values()) + [identificador]
             cursor = conexion.execute(
