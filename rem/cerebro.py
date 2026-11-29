@@ -115,7 +115,7 @@ _CONSULTA_MEMORIA_TODOS = re.compile(
 )
 _CONSULTA_MEMORIA_BUSQUEDA = re.compile(
     r"^\s*[¿?]?\s*(?:dime\s+qué\s+sabes\s+sobre|"
-    r"qu[ée]\s+recuerdas\s+sobre|busca\s+lo\s+que\s+recuerdas\s+sobre)\s+(.+?)\s*[?!.]*\s*$",
+    r"busca\s+lo\s+que\s+recuerdas\s+sobre)\s+(.+?)\s*[?!.]*\s*$",
     re.IGNORECASE | re.DOTALL,
 )
 _ACTUALIZAR_MEMORIA = re.compile(

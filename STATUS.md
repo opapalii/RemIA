@@ -400,3 +400,6 @@ Hay propuestas contextuales opcionales en la escena, el chat y los bocadillos de
 ## Character Life · Continuidad
 
 Con memoria local y episódica activadas, «Guarda como pendiente: probar el capítulo dos» y «¿Dónde lo dejamos?» permiten retomar trabajo entre sesiones. Los episodios admiten corrección y borrado por chat y comparten los filtros de datos sensibles de SQLite. La suite de iniciativa terminó con 474 aprobadas y 11 omitidas.
+## Character Life · Escritorio
+
+La posición elegida se guarda respecto al monitor. La bandeja permite dejar pasar clics, ocultar la mascota cinco minutos o mostrarla de inmediato. El centro y el escritorio intercambian el visor. Se comprobó la ocultación real durante varios ciclos del temporizador de escritorio y su recuperación.

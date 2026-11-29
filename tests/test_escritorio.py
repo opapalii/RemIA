@@ -4,6 +4,16 @@ import unittest
 
 @unittest.skipUnless(importlib.util.find_spec('PySide6'), 'PySide6 no instalado')
 class PruebasEscritorio(unittest.TestCase):
+    def test_posicion_relativa_se_recupera_en_otro_monitor(self):
+        from PySide6.QtCore import QPoint, QRect, QSize
+        from rem.escritorio import posicion_inicial
+
+        tamano = QSize(200, 320)
+        area = QRect(-1280, 40, 1280, 680)
+        self.assertEqual(posicion_inicial([25, 10], tamano, area), QPoint(-1255, 50))
+        self.assertEqual(posicion_inicial([5000, 9000], tamano, area), QPoint(-200, 400))
+        self.assertEqual(posicion_inicial([None, 'x'], tamano, area), posicion_inicial([], tamano, area))
+
     def test_limita_en_monitor_izquierdo_sin_invocar_coordenadas_del_primario(self):
         from PySide6.QtCore import QPoint, QRect, QSize
         from rem.escritorio import limitar

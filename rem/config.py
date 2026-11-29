@@ -40,6 +40,7 @@ PREDETERMINADA = {
     "vision": {"ventana": False, "pantalla": False, "imagen": False},
     "gaming": {"activado": False, "atajo": "Ctrl+Alt+F9", "perfiles": []},
     "mascota": {"activa": True, "siempre": True, "ancho": 236, "paseo": True,
+                "posicion": [], "monitor": "", "atravesable": False,
                 "bocadillos": True, "ahorro": False, "pantalla_completa": True,
                 "modo": "normal", "frecuencia_movimiento": "normal", "frecuencia_interacciones": "normal"},
     "llm": {

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from . import config
 from .comportamiento import Comportamiento, FRECUENCIAS, MODOS, ajustes_validos, extracto
-from .escritorio import EscritorioWindows, borde_superior, limitar
+from .escritorio import EscritorioWindows, borde_superior, limitar, posicion_inicial
 
 
 OPCIONES = {
@@ -35,7 +35,9 @@ class Mascota(QObject):
         self.opciones = rem.cfg['mascota']
         self.opciones.update(ajustes_validos(self.opciones))
         self.comportamiento = Comportamiento(dict(self.opciones))
-        self._atravesable = False
+        self._atravesable = bool(bandeja and QSystemTrayIcon.isSystemTrayAvailable() and self.opciones['atravesable'])
+        self._oculta = QTimer(self, interval=300000, singleShot=True)
+        self._oculta.timeout.connect(self._aplicar)
         self._pausada = False
         self._mirada = QPointF()
         self._arrastre = None
@@ -57,12 +59,12 @@ class Mascota(QObject):
             raise RuntimeError(componente.errorString())
         QQmlEngine.setObjectOwnership(self.ventana, QQmlEngine.ObjectOwnership.CppOwnership)
         QObject.setParent(self.ventana, self)
-        pantalla = QGuiApplication.primaryScreen()
+        pantalla = next((p for p in QGuiApplication.screens() if p.name() == self.opciones['monitor']),
+                        QGuiApplication.primaryScreen())
         ancho = max(140, min(400, int(self.opciones['ancho'])))
         self.ventana.resize(ancho, round(ancho * 1.48))
         area = pantalla.availableGeometry()
-        self.ventana.setPosition(limitar(QPoint(area.right() - ancho - 18, area.bottom()),
-                                         self.ventana.size(), area))
+        self.ventana.setPosition(posicion_inicial(self.opciones['posicion'], self.ventana.size(), area))
 
         self._movimiento = QVariantAnimation(self)
         self._movimiento.setEasingCurve(QEasingCurve.Type.InOutSine)
@@ -163,6 +165,7 @@ class Mascota(QObject):
                 self._selecciones[clave, valor] = accion
         self._paso = self._menu.addAction('Dejar pasar los clics', self.alternarPaso)
         self._paso.setCheckable(True)
+        self._ocultar = self._menu.addAction('Ocultar cinco minutos', self.alternarOculta)
         self._menu.addAction('Más grande', lambda: self.redimensionar(1))
         self._menu.addAction('Más pequeña', lambda: self.redimensionar(-1))
         self._menu.addAction('Posar sobre una ventana cercana', self.posar)
@@ -179,6 +182,7 @@ class Mascota(QObject):
         self._manos.setChecked(self.rem.manos)
         self._paso.setChecked(self._atravesable)
         self._paso.setEnabled(self._tray is not None)
+        self._ocultar.setText('Mostrar ahora' if self._oculta.isActive() else 'Ocultar cinco minutos')
 
     def _activacion_bandeja(self, motivo):
         if motivo == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -192,7 +196,18 @@ class Mascota(QObject):
     def alternarPaso(self):
         if self._tray is not None:
             self._atravesable = not self._atravesable
+            self.opciones['atravesable'] = self._atravesable
+            self._guardar()
             self.cambiado.emit()
+
+    @Slot()
+    def alternarOculta(self):
+        if self._oculta.isActive():
+            self._oculta.stop()
+        else:
+            self._oculta.start()
+            self.rem.descartarPropuesta()
+        self._aplicar()
 
     def _guardar(self):
         try:
@@ -242,7 +257,7 @@ class Mascota(QObject):
             self.reaccion.emit(gesto)
 
     def _aplicar(self):
-        if self.activa and not self._salida:
+        if self.activa and not self._salida and not self._oculta.isActive():
             self._refrescar.start()
             self.actualizar_escritorio()
         else:
@@ -324,8 +339,17 @@ class Mascota(QObject):
     def finArrastre(self):
         if self._arrastre is not None:
             self._arrastre = None
+            self._guardar_posicion()
             self.comportamiento.actividad()
             self.cambiado.emit()
+
+    def _guardar_posicion(self):
+        pantalla = self._pantalla()
+        relativa = self.ventana.position() - pantalla.availableGeometry().topLeft()
+        posicion = [relativa.x(), relativa.y()]
+        if self.opciones['monitor'] != pantalla.name() or self.opciones['posicion'] != posicion:
+            self.opciones.update(monitor=pantalla.name(), posicion=posicion)
+            self._guardar()
 
     @Slot(int)
     def redimensionar(self, pasos):
@@ -396,6 +420,8 @@ class Mascota(QObject):
         self._mover(self._sobre(area, self._marco_apoyo.top()))
 
     def actualizar_escritorio(self):
+        if not self.activa or self._oculta.isActive() or self._salida:
+            return
         pantalla = self._pantalla()
         gaming = self.comportamiento.opciones['modo'] == 'gaming'
         pausa = (self.rem._escena_visible or not self.rem.avatarPlan.get('modelo') or self.rem.gamingRender == 'suspendido'
@@ -413,7 +439,7 @@ class Mascota(QObject):
         if not self.ventana.isVisible():
             self.ventana.show()
         intervalo = 180 if self.ahorro or self.rem.rendimiento.fpsActivo <= 12 else 120
-        if self.comportamiento.normal and not self.rem.rendimiento.suspendido:
+        if self.comportamiento.normal and not self.rem.rendimiento.suspendido and self.rem.cfg['personaje']['mirada']:
             if not self._cursor.isActive() or self._cursor.interval() != intervalo:
                 self._cursor.start(intervalo)
         elif self._cursor.isActive() or not self._mirada.isNull():

@@ -31,3 +31,6 @@ Las propuestas se habilitan en Ajustes → Avatar. Las frecuencias frecuente, no
 ### Validación de la fase 5
 
 La base de restauración completa está en `27edd2e` (rama local `codex/restauracion-character-life`). La prueba de continuidad guardó un pendiente dos veces, reabrió SQLite, retomó el tema sin inferencia, lo corrigió y lo eliminó. Al apagar los episodios se comprobó su exclusión de la recuperación contextual. Los episodios solo se guardan por petición explícita y se recuperan dentro del presupuesto del prompt existente. El estilo felino se puede desactivar y los intereses narrativos se pueden restablecer desde Ajustes → Avatar.
+### Validación de la fase 6
+
+La prueba de Windows desplazó la mascota a (80, 65), leyó esas coordenadas de una configuración temporal, ocultó y reactivó la ventana y recorrió nueve modelos con un solo visor listo. Una prueba de geometría cubre el monitor izquierdo, las coordenadas inválidas y el recorte cuando se reduce el área disponible. La suite de memoria detectó una regresión en las preguntas «qué recuerdas sobre». Se recuperó su ruta conversacional anterior manteniendo «¿Dónde lo dejamos?» como consulta local de pendientes.

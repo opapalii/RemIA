@@ -19,6 +19,15 @@ def escalar_rectangulo(rect, origen, destino, factor):
     return QRect(round(x), round(y), round(rect.width() / factor), round(rect.height() / factor))
 
 
+def posicion_inicial(coordenadas, tamano, area):
+    if (isinstance(coordenadas, list) and len(coordenadas) == 2
+            and all(type(v) is int and abs(v) < 100000 for v in coordenadas)):
+        punto = area.topLeft() + QPoint(*coordenadas)
+    else:
+        punto = QPoint(area.right() - tamano.width() - 18, area.bottom())
+    return limitar(punto, tamano, area)
+
+
 def cubre_monitor(rect, monitor):
     tolerancia = 2
     return rect.adjusted(-tolerancia, -tolerancia, tolerancia, tolerancia).contains(monitor)
