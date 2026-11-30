@@ -17,6 +17,7 @@ from rem.memoria import SQLiteMemoryService
 class PruebasMemoriaConsola(unittest.TestCase):
     def test_episodio_entre_sesiones_deduplicado_editable_y_opcional(self):
         from rem.cerebro import Cerebro
+        from rem.ambiente import PROPUESTA_PENDIENTE
         cfg = copy.deepcopy(config.PREDETERMINADA)
         cfg['memoria']['activada'] = cfg['personaje']['episodios'] = True
         with tempfile.TemporaryDirectory() as carpeta:
@@ -29,9 +30,11 @@ class PruebasMemoriaConsola(unittest.TestCase):
             with SQLiteMemoryService(ruta) as memoria:
                 cerebro = Cerebro(cfg, None, None, memoria=memoria)
                 self.assertIn('capítulo dos', cerebro.responder('¿Dónde lo dejamos?')['texto'])
+                self.assertIn('capítulo dos', cerebro.responder('Sí', propuesta=PROPUESTA_PENDIENTE)['texto'])
                 self.assertTrue(cerebro._recuerdos_contextuales('capítulo', None))
                 cfg['personaje']['episodios'] = False
                 self.assertFalse(cerebro._recuerdos_contextuales('capítulo', None))
+                self.assertNotIn('capítulo dos', cerebro.responder('¿Qué recuerdas de mí?')['texto'])
                 cfg['personaje']['episodios'] = True
                 cerebro.responder('Actualiza el recuerdo sobre capítulo a probar el final')
                 self.assertIn('el final', cerebro.responder('¿Dónde lo dejamos?')['texto'])

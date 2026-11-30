@@ -375,8 +375,8 @@ async function cargarModelo({ modelo, scripts, fps, expresiones: expresionesAuto
                         animar(reaccion === "cabeza" ? ["taphead", "tap_head", "tap"] : ["tap", "tap@body", "tap_body"]);
                     else if (espontanea && (fase === "lista" || fase === "descanso")) {
                         if (reaccion === "idle") {
-                            if (!animar(["stretch", "lookaround", "yawn", "idle2", "idle3"], true))
-                                animar(["idle"]);
+                            // The motion manager selects the next Idle clip when the current clip ends.
+                            animar(["stretch", "lookaround", "yawn", "idle2", "idle3"], true);
                         } else {
                             animar(reaccion === "cursor" ? ["notice", "hover"] : ["focus", "notice", "lookaround"]);
                             mirarHasta = ahora + 1400;

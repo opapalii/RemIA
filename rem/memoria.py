@@ -370,12 +370,15 @@ class SQLiteMemoryService:
 
     @_serializar
     def listar_recuerdos(
-        self, *, tipo: Optional[str] = None, incluir_inactivos: bool = False
+        self, *, tipo: Optional[str] = None, incluir_inactivos: bool = False,
+        incluir_episodios: bool = True,
     ) -> List[Recuerdo]:
         if tipo is not None and tipo not in ("explicit", "preference"):
             raise MemoriaDatoInvalidoError("El tipo debe ser 'explicit' o 'preference'.")
         conexion = self._conexion_activa()
         condiciones = [] if incluir_inactivos else ["active = 1"]
+        if not incluir_episodios:
+            condiciones.append("source != 'episodio'")
         parametros = []
         if tipo is not None:
             condiciones.append("kind = ?")

@@ -1,6 +1,5 @@
 """Estado narrativo local. Solo conserva categorías, nunca el texto de un turno."""
 from collections import deque
-import math
 import re
 import time
 
@@ -18,12 +17,14 @@ ACTIVIDADES = {'pensando': 'Ordenando ideas', 'hablando': 'Conversando',
 
 
 class Personaje:
-    def __init__(self, bus, reloj=time.monotonic):
+    def __init__(self, bus, reloj=time.monotonic, calendario=time.time):
         self.reloj = reloj
+        self.calendario = calendario
         self.reiniciar()
         bus.suscribir('turno', self.turno)
         bus.suscribir('fase', self.fase)
         bus.suscribir('pauta', self.pauta)
+        bus.suscribir('sesion', self.sesion)
 
     def reiniciar(self):
         self.ultima = self.reloj()
@@ -69,6 +70,10 @@ class Personaje:
     def pauta(self, evento):
         self.emocion = evento.datos['estado']
 
+    def sesion(self, evento):
+        self.contexto.clear()
+        self.actividad = 'En reposo' if evento.datos['abierta'] else 'Descanso'
+
     @property
     def objetivo(self):
         tema = max(self.intereses, key=self.intereses.get)
@@ -76,7 +81,7 @@ class Personaje:
 
     def guardar(self):
         self.evolucionar()
-        return dict(niveles=dict(self.niveles), intereses=dict(self.intereses))
+        return dict(niveles=dict(self.niveles), intereses=dict(self.intereses), instante=int(self.calendario()))
 
     def restaurar(self, datos):
         if not isinstance(datos, dict):
@@ -86,5 +91,9 @@ class Personaje:
             if isinstance(valores, dict):
                 for clave in destino:
                     valor = valores.get(clave)
-                    if type(valor) in (float, int) and 0 <= valor <= 100 and math.isfinite(valor):
+                    if type(valor) in (float, int) and 0 <= valor <= 100:
                         destino[clave] = valor
+        instante = datos.get('instante')
+        if type(instante) is int and 0 <= instante <= self.calendario():
+            self.ultima = self.reloj() - max(0, int(self.calendario()) - instante)
+            self.evolucionar()

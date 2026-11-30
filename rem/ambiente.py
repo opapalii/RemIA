@@ -5,6 +5,9 @@ from datetime import datetime
 import sys
 
 
+PROPUESTA_PENDIENTE = '¿Consultamos si quedó algún tema pendiente?'
+
+
 class Alimentacion(ctypes.Structure):
     _fields_ = [(k, ctypes.c_ubyte) for k in ('red', 'estado', 'porcentaje', 'ahorro')] + [
         ('restante', wintypes.DWORD), ('total', wintypes.DWORD)]
@@ -13,6 +16,18 @@ class Alimentacion(ctypes.Structure):
 class Ambiente:
     def __init__(self):
         self.cpu_previa = None
+
+    @staticmethod
+    def escritorio_en_reposo():
+        if sys.platform != 'win32':
+            return False
+        class UltimaEntrada(ctypes.Structure):
+            _fields_ = [('tamano', wintypes.UINT), ('instante', wintypes.DWORD)]
+        muestra = UltimaEntrada(ctypes.sizeof(UltimaEntrada), 0)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(muestra)):
+            return False
+        transcurrido = (ctypes.windll.kernel32.GetTickCount() - muestra.instante) & 0xffffffff
+        return transcurrido >= 90000
 
     def leer(self, opciones):
         datos = {}
@@ -54,6 +69,8 @@ class Iniciativa:
                     'juegos': '¿Qué mecánica del juego te ha llamado la atención?'}
         if tema in por_tema:
             opciones.append(por_tema[tema])
+        elif datos.get('episodios') and personaje.intereses['proyectos'] >= 8:
+            opciones.append(PROPUESTA_PENDIENTE)
         if datos.get('hora', -1) in range(6, 11):
             opciones.append('Escena de mañana. ¿Qué título le pondrías al capítulo de hoy?')
         if datos.get('dia') in (5, 6):

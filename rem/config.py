@@ -36,7 +36,7 @@ PREDETERMINADA = {
     "expresion": dict(EXPRESION),
     "personaje": {"escena": True, "escena_elegida": False, "mirada": True, "gestos": True,
                   "iniciativa": False, "silencio": False, "reloj": False, "equipo": False,
-                  "ventana_activa": False, "episodios": False, "felino": True},
+                  "ventana_activa": False, "reposo_windows": False, "episodios": False, "felino": True},
     "vision": {"ventana": False, "pantalla": False, "imagen": False},
     "gaming": {"activado": False, "atajo": "Ctrl+Alt+F9", "perfiles": []},
     "mascota": {"activa": True, "siempre": True, "ancho": 236, "paseo": True,

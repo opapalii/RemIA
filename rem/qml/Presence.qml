@@ -15,7 +15,7 @@ Rectangle {
         : fase === "aviso" ? "#ffc1d8" : "#d7cef5"
 
     radius: width * .077
-    color: "#191533"
+    color: enEscena && rem.avatarPlan.modelo ? "transparent" : "#191533"
     implicitHeight: escenario.y + escenario.height + ficha.height - 7
 
     Item {
@@ -25,7 +25,7 @@ Rectangle {
         anchors.right: parent.right
         anchors.margins: 6
         height: panel.rem.avatarPlan.modelo && (panel.enEscena || !panel.rem.mascotaActiva)
-                ? width * (panel.portada ? 1 : .875) : 0
+                ? (panel.enEscena ? panel.height - 12 : width * (panel.portada ? 1 : .875)) : 0
         CommandButton {
             anchors.centerIn: parent
             text: "Reactivar avatar"
@@ -52,10 +52,15 @@ Rectangle {
         anchors.fill: escenario
         enabled: live.item && live.item.lista
         hoverEnabled: enabled && panel.rem.opcionesPersonaje.mirada
+        Timer {
+            id: enviarMirada
+            interval: 34
+            onTriggered: if (live.item) live.item.estado()
+        }
         onPositionChanged: function(e) {
             if (hoverEnabled) {
                 live.item.miradaLocal = Qt.point(2 * e.x / width - 1, 1 - 2 * e.y / height)
-                live.item.estado()
+                if (!enviarMirada.running) enviarMirada.start()
             }
         }
         onExited: if (live.item) { live.item.miradaLocal = Qt.point(0, 0); live.item.estado() }
@@ -68,10 +73,12 @@ Rectangle {
         color: "transparent"
         border.color: "#64578e"
         border.width: 1
+        visible: !panel.enEscena || !panel.rem.avatarPlan.modelo
     }
 
     RowLayout {
         id: ficha
+        visible: !panel.enEscena || !panel.rem.avatarPlan.modelo
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom

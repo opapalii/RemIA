@@ -128,10 +128,13 @@ def preparar(modelo, runtime):
     ]
     movimientos = refs.get('Motions') or {'': [{'File': p} for p in descubrir('*.motion3.json')]}
     if movimientos.get(''):
-        for grupo, sufijo in (('Idle', '_act_normal_w.motion3.json'), ('Tap', '_act_unazuku.motion3.json')):
-            clip = next((c for c in movimientos[''] if c['File'].lower().endswith(sufijo)), None)
-            if grupo not in movimientos and clip:
-                movimientos[grupo] = [clip]
+        for grupo, sufijos in (
+            ('Idle', ('_act_normal_w.motion3.json', '_act_normal02_w.motion3.json', '_act_normal03_w.motion3.json')),
+            ('Tap', ('_act_unazuku.motion3.json', '_act_unazuku02.motion3.json')),
+        ):
+            clips = [c for c in movimientos[''] if c['File'].lower().endswith(sufijos)]
+            if clips and not any(g.lower() == grupo.lower() for g in movimientos):
+                movimientos[grupo] = clips
     archivos['Motions'] = {
         grupo: [{**{k: m[k] for k in ('FadeInTime', 'FadeOutTime') if k in m}, 'File': local(m['File'])}
                 for m in movs]

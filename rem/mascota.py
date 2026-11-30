@@ -257,7 +257,7 @@ class Mascota(QObject):
             self.reaccion.emit(gesto)
 
     def _aplicar(self):
-        if self.activa and not self._salida and not self._oculta.isActive():
+        if self.activa and not self._salida and not self._oculta.isActive() and not self.rem._escena_visible:
             self._refrescar.start()
             self.actualizar_escritorio()
         else:

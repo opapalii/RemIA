@@ -1,4 +1,12 @@
-# Estado de RemIA · 29 de noviembre de 2026
+# Estado de RemIA · 30 de noviembre de 2026
+
+## Character Life 2.0
+
+La escena, el chat y la mascota comparten conversación, voz y un visor Live2D. El personaje responde a eventos locales y conserva sus intereses en SQLite si se habilita la memoria. Las propuestas requieren activación en **Ajustes → Avatar**. Con la frecuencia más alta se verificó una propuesta tras tres minutos de inactividad, su retirada 15 segundos después y el silencio hasta otro turno.
+
+La suite final desde la raíz, con Python 3.15 y PySide6, ejecutó 489 pruebas en 112,3 s: **478 aprobadas y 11 omitidas**. En una pasada concurrente con el banco gráfico, la prueba de solapamiento de voz tardó 1,707 s frente a un límite de 1,7 s. La repetición aislada pasó con el límite original. WebEngine emitió un aviso de contexto compartido en la suite sin pantalla. La ventana real usó Direct3D 11.
+
+Las nueve variantes presentaron entre 29,84 y 30,28 FPS. La mediana al primer audio con Kokoro residente pasó de 0,874 a 0,734 s en seis turnos de prueba. El modelo local 4B recuperó correctamente el nombre de un proyecto ficticio guardado en SQLite. El punto de restauración completo es `27edd2e`. Las mediciones por variante y los pasos de comprobación con micrófono, altavoz y segundo monitor figuran en el [plan de Character Life](CHARACTER_LIFE_PLAN.md).
 
 ## Live2D Performance & Stability
 
@@ -384,6 +392,7 @@ Se ejecutó el punto de entrada de la CLI de RemIA con su configuración habitua
 - **GPU.** El registro confirma que CUDA cargó 15 de 33 capas en la GTX 1650. `ollama ps` indicó 50 % CPU y 50 % GPU. `/api/ps` atribuyó al modelo 1 878 995 761 bytes de VRAM (1792 MiB) de 3 741 424 021 bytes residentes en total.
 - **Memoria del equipo.** En 341 muestras sin errores, la RAM usada pasó de 8469 a un pico de 11 570 MiB sobre 16 022 MiB (+3101 MiB). La VRAM usada pasó de 1425 a 3508 MiB sobre 4096 MiB (+2083 MiB). Los incrementos corresponden al equipo durante la prueba.
 - **Personalidad.** Rem se presentó por su nombre y habló en femenino, mostró el toque felino, respondió con empatía y retomó el tema del juego. Copió literalmente el ejemplo de aburrimiento del prompt, repitió «remar» al plantear el juego y usó «mija» y un emoji felino al responder al mal día. El resultado confirma la identidad y el hilo, con desviaciones del español de España y del tono serio configurados.
+
 ## Character Life · Fase 1
 
 El escritorio consume eventos de turno, fase y expresión en un motor narrativo local. El retrato muestra la actividad y los intereses temáticos evolucionan con la conversación. Con la memoria activa se conserva una fila SQLite al cerrar. La verificación incluyó Qt, persistencia temporal, nueve modelos en D3D11 y latencia de Kokoro. Véase [el plan y las mediciones](CHARACTER_LIFE_PLAN.md).
@@ -391,15 +400,19 @@ El escritorio consume eventos de turno, fase y expresión en un motor narrativo 
 ## Character Life · Escena de diálogo
 
 El centro permite alternar la escena alrededor del Live2D y el historial tradicional. La escena usa los mismos turnos de teclado, dictado y voz. Se verificaron la transferencia del visor desde y hacia la mascota y las nueve variantes en una ventana Qt real con datos de prueba.
+
 ## Character Life · Expresión e interacción
 
 En la escena y en el escritorio, un toque compatible activa un gesto y una frase local con ocho segundos de pausa entre toques. La mirada y las reacciones se configuran en Ajustes → Avatar. Las capas de expresión aprovechan los parámetros que declara cada modelo.
+
 ## Character Life · Iniciativa
 
 Hay propuestas contextuales opcionales en la escena, el chat y los bocadillos del escritorio. Están desactivadas de inicio. En Ajustes → Avatar se puede permitir la hora, la batería y carga de CPU, o la reacción visual al cambio de ventana. La política de no insistir, el límite por sesión y la prioridad del borrador tienen pruebas específicas.
+
 ## Character Life · Continuidad
 
 Con memoria local y episódica activadas, «Guarda como pendiente: probar el capítulo dos» y «¿Dónde lo dejamos?» permiten retomar trabajo entre sesiones. Los episodios admiten corrección y borrado por chat y comparten los filtros de datos sensibles de SQLite. La suite de iniciativa terminó con 474 aprobadas y 11 omitidas.
+
 ## Character Life · Escritorio
 
 La posición elegida se guarda respecto al monitor. La bandeja permite dejar pasar clics, ocultar la mascota cinco minutos o mostrarla de inmediato. El centro y el escritorio intercambian el visor. Se comprobó la ocultación real durante varios ciclos del temporizador de escritorio y su recuperación.

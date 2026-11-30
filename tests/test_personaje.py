@@ -12,7 +12,7 @@ class PruebasPersonaje(unittest.TestCase):
     def setUp(self):
         self.t = 0
         self.bus = EventBus()
-        self.rem = Personaje(self.bus, lambda: self.t)
+        self.rem = Personaje(self.bus, lambda: self.t, lambda: 1000)
 
     def test_turnos_relajacion_y_limites(self):
         for _ in range(120):
@@ -33,7 +33,7 @@ class PruebasPersonaje(unittest.TestCase):
             with SQLiteMemoryService(ruta) as memoria:
                 memoria.guardar_personaje(self.rem.guardar())
                 self.assertEqual(memoria.listar_recuerdos(), [])
-            nuevo = Personaje(EventBus(), lambda: 0)
+            nuevo = Personaje(EventBus(), lambda: 0, lambda: 1000)
             with SQLiteMemoryService(ruta) as memoria:
                 estado = memoria.estado_personaje()
                 self.assertNotIn('Albatros', str(estado))
@@ -41,6 +41,14 @@ class PruebasPersonaje(unittest.TestCase):
             self.assertEqual(nuevo.objetivo, self.rem.objetivo)
             self.assertEqual(nuevo.niveles, self.rem.niveles)
             self.assertFalse(nuevo.contexto)
+
+    def test_reposo_entre_sesiones(self):
+        self.bus.publicar('turno', texto='¿Un juego?')
+        guardado = self.rem.guardar()
+        nuevo = Personaje(EventBus(), lambda: 0, lambda: 1300)
+        nuevo.restaurar(guardado)
+        self.assertEqual(nuevo.niveles['energia'], (BASE['energia'] + guardado['niveles']['energia']) / 2)
+        self.assertEqual(nuevo.objetivo, self.rem.objetivo)
 
     def test_estado_antiguo_o_fuera_de_rango(self):
         self.rem.restaurar({'niveles': {'energia': 200, 'curiosidad': True},

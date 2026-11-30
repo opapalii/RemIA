@@ -53,7 +53,8 @@ WebEngineView {
             const mirada = rem.opcionesPersonaje?.mirada === false ? Qt.point(0, 0) : control ? control.mirada : miradaLocal
             const datos = [fase, rem.nivel, mirada.x, mirada.y,
                            rem.gamingRender === "reducido" || (!!control && control.ahorro),
-                           !rem.gamingRender && !rem.contextoSerio && (!control || control.espontanea),
+                           !rem.gamingRender && !rem.contextoSerio && !rem.opcionesPersonaje?.silencio &&
+                           (!control || control.espontanea),
                            rem.expresionVisual,
                            fase === "lista" || fase === "descanso"
                                ? rem.rendimiento.fpsReposo : rem.rendimiento.fpsActivo]

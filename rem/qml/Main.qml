@@ -152,6 +152,7 @@ ApplicationWindow {
                     discreto: true
                     marcado: !preferencias.opened && !vestuario.opened
                     onClicked: {
+                        if (ventana.escena) rem.cambiarPersonaje("escena", false)
                         historial.irAlFinal()
                         borrador.forceActiveFocus()
                     }
@@ -297,7 +298,7 @@ ApplicationWindow {
                     width: ventana.escena ? Math.max(100, Math.min(sala.width * .6, sala.height * .64))
                            : Math.min(308 + Math.max(0, sala.width - 1152) * .2, sala.height - 91,
                                       sala.width * (ventana.amplia ? .31 : .36))
-                    height: implicitHeight
+                    height: ventana.escena && rem.avatarPlan.modelo ? Math.max(90, sala.height - dialogoEscena.height - 20) : implicitHeight
                 }
 
                 Item {
@@ -418,6 +419,7 @@ ApplicationWindow {
                     }
                 }
                 Dialogo {
+                    id: dialogoEscena
                     rem: ventana.rem
                     mensajes: ventana.mensajes
                     visible: ventana.escena

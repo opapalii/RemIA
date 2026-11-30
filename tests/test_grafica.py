@@ -317,6 +317,17 @@ class PruebasGrafica(unittest.TestCase):
         self.assertFalse(envolver.timer.isActive())
         self.assertFalse(self.ventana.hablando)
 
+    def test_audio_del_turno_anterior_no_cambia_el_dialogo(self):
+        v = self.ventana
+        v._turno_audio = 2.
+        v.actualizar_visual(dict(tipo='inicio', turno=1., texto='Frase anterior', t0=time.monotonic()))
+        self.assertFalse(v.hablando)
+        v.actualizar_visual(dict(tipo='inicio', turno=2., texto='Frase actual', t0=time.monotonic()))
+        v.actualizar_visual(dict(tipo='fin', turno=1.))
+        self.assertTrue(v.hablando)
+        v.actualizar_visual(dict(tipo='fin', turno=2.))
+        self.assertFalse(v.hablando)
+
     def test_expresion_visual_se_aplica_al_audio_y_se_limpia_al_cancelar(self):
         from rem.expresion import Expresion
         from rem.ollama import Cancelacion

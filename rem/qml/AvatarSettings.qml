@@ -31,6 +31,12 @@ ColumnLayout {
     }
     spacing: 9
     Label { text: "Personaje"; font.bold: true; color: Theme.tinta }
+    Label {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        text: panel.rem.actividadPersonaje + "\n" + panel.rem.resumenPersonaje
+        color: Theme.secundaria
+    }
     Repeater {
         model: [
             ["felino", "Estilo felino ocasional"],
@@ -38,6 +44,7 @@ ColumnLayout {
             ["silencio", "No molestar"],
             ["reloj", "Usar hora y día en las propuestas"],
             ["equipo", "Consultar batería y carga general de CPU"],
+            ["reposo_windows", "Proponer en el escritorio tras 90 s sin actividad en Windows"],
             ["ventana_activa", "Reaccionar a cambios de ventana activa"]
         ]
         delegate: Switch {

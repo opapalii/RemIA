@@ -23,6 +23,7 @@ from .arquitectura import (
     OllamaProvider,
 )
 from .intenciones import Intencion, analizar, parsear_musica
+from .ambiente import PROPUESTA_PENDIENTE
 from .memoria import CATEGORIAS_EPISODIO, MemoriaError, SQLiteMemoryService, clave_episodio, clave_explicita
 from .ollama import Cancelacion, OllamaError
 from .perfil import detectar_nombre
@@ -219,6 +220,11 @@ class Cerebro:
         n -= n % 2  # siempre pares completos
         return self.historial[-n:] if n > 0 else []
 
+    def _filtro_episodios(self):
+        if isinstance(self.memoria, SQLiteMemoryService):
+            return {'incluir_episodios': self.cfg.get('personaje', {}).get('episodios', False)}
+        return {}
+
     def _recuerdos_contextuales(self, texto, al_evento):
         if not texto.strip() or self.memoria is None:
             return ()
@@ -265,9 +271,7 @@ class Cerebro:
         if not terminos:
             return ()
         encontrados, vistos = [], set()
-        filtros = {}
-        if isinstance(self.memoria, SQLiteMemoryService):
-            filtros['incluir_episodios'] = self.cfg.get('personaje', {}).get('episodios', False)
+        filtros = self._filtro_episodios()
         try:
             for termino in list(dict.fromkeys(terminos))[:16]:
                 for recuerdo in self.memoria.buscar_recuerdos(
@@ -362,9 +366,9 @@ class Cerebro:
                 return ('Dejaste pendiente: ' + pendientes[0].valor if pendientes
                         else 'Aún no hay un tema pendiente guardado.')
             recuerdos = (
-                self.memoria.buscar_recuerdos(consulta, limite=limite)
+                self.memoria.buscar_recuerdos(consulta, limite=limite, **self._filtro_episodios())
                 if consulta
-                else self.memoria.listar_recuerdos()[:limite]
+                else self.memoria.listar_recuerdos(**self._filtro_episodios())[:limite]
             )
         except MemoriaError as error:
             mensaje = f"No he podido consultar los recuerdos: {error}"
@@ -634,7 +638,7 @@ class Cerebro:
         self.ultima = m
 
     def responder(self, texto, al_texto=None, al_evento=None, confirmar=None, cancelacion=None, *, markdown=False,
-                  propuesta=''):
+                  propuesta='', matiz=''):
         """Procesa un turno. Devuelve un diccionario:
         texto, acciones, metricas, cancelado (bool), error (str | None), tono e intencion.
         Las excepciones de Ollama se propagan (OllamaNoDisponible, ModeloNoEncontrado...), salvo en los turnos con
@@ -654,7 +658,8 @@ class Cerebro:
         if respuesta_memoria is None:
             respuesta_memoria = self._resultado_memoria(texto, al_evento)
         if respuesta_memoria is None:
-            respuesta_memoria = self._consultar_recuerdos(texto, al_evento)
+            acepta_pendiente = propuesta == PROPUESTA_PENDIENTE and _CONFIRMACION_MEMORIA.match(texto)
+            respuesta_memoria = self._consultar_recuerdos('¿Dónde lo dejamos?' if acepta_pendiente else texto, al_evento)
         if respuesta_memoria is not None:
             if al_texto:
                 al_texto(respuesta_memoria)
@@ -702,6 +707,13 @@ class Cerebro:
             sistema += "\nTu última propuesta opcional fue: " + propuesta
         if not felino:
             sistema += "\nEstilo elegido: conversación cotidiana sin coletillas ni gestos felinos."
+        if self.tono == 'normal' and not self.en_juego:
+            matices = {'curiosidad': 'Muestra curiosidad por el detalle que menciona.',
+                       'entusiasmo': 'Celebra el detalle con entusiasmo moderado.',
+                       'cansancio': 'Usa un ritmo sereno y frases sencillas.',
+                       'pensativa': 'Tómate la escena con calma.'}
+            if matiz in matices:
+                sistema += '\n' + matices[matiz]
         if self.en_juego:
             sistema += ("\nGaming: ayuda con accesibilidad, configuración, recursos del equipo y charla. "
                         "No des indicaciones competitivas en tiempo real ni operes el juego.")

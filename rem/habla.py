@@ -570,4 +570,4 @@ class Hablante:
                     self.ultima = {"generar_s": gen_s, "duracion_s": dur}
                 termino = self._pend == 0
             if termino:
-                self.avisar({"tipo": "fin"})
+                self.avisar({"tipo": "fin", "turno": turno})
