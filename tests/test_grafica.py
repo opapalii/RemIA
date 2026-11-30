@@ -100,6 +100,22 @@ class PruebasGrafica(unittest.TestCase):
         v.hablante.esperando.return_value = False
         v.terminar()
 
+    def test_fuentes_visibles_y_texto_web_escapado(self):
+        from rem.herramientas import Resultado
+        v = self.ventana
+        v.chat.iniciar_turno("Busca información")
+        v._mostrar_consulta({"tipo": "consulta_inicio", "nombre": "buscar_web"})
+        self.assertIn("Consultando", v.estadoConsulta)
+        url = "https://example.org/fuente?x=1&y=2"
+        r = Resultado(True, "", True, {"resultados": [{"url": url}]}, fuente="SearXNG")
+        v._mostrar_consulta({"tipo": "consulta_fin", "nombre": "buscar_web", "resultado": r})
+        v.chat.insertar("<script>No procesar</script>\n" + url)
+        v.terminar()
+        self.assertIn("SearXNG", v.estadoConsulta)
+        html = v.chat.filas[-1][2]
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn('<a href="https://example.org/fuente?x=1&amp;y=2">', html)
+
     def test_streaming_y_markdown_solo_en_respuestas(self):
         chat = self.ventana.chat
         chat.iniciar_turno('Hola <Rem> **literal**')

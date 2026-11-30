@@ -416,3 +416,9 @@ Con memoria local y episódica activadas, «Guarda como pendiente: probar el cap
 ## Character Life · Escritorio
 
 La posición elegida se guarda respecto al monitor. La bandeja permite dejar pasar clics, ocultar la mascota cinco minutos o mostrarla de inmediato. El centro y el escritorio intercambian el visor. Se comprobó la ocultación real durante varios ciclos del temporizador de escritorio y su recuperación.
+
+## Motor de consultas
+
+RemIA consulta Open-Meteo, el reloj, la calculadora, el inventario de Windows, SQLite y páginas HTTPS públicas. **Ajustes → Herramientas** permite habilitar Internet, establecer la ciudad, configurar SearXNG y gestionar permisos, límites e historial. Los resultados numéricos se muestran directamente. La búsqueda informa de que falta una instancia cuando no está configurada. [Arquitectura y validación](TOOL_ENGINE.md)
+
+Regresión final con WebEngine local: **496 aprobadas y 11 omitidas**. Un solo visor Live2D renderizó a **30,0 FPS** durante una consulta controlada de tres segundos. El banco real midió 0,363 s para la primera consulta meteorológica y 0,5 ms de mediana para el reloj y la calculadora. Quedan pendientes una instancia SearXNG de producción y la comprobación física de voz y manos libres.
