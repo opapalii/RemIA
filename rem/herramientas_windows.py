@@ -23,6 +23,9 @@ $termica = @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTe
   gpu = @(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name)
   ram_total_mib = [Math]::Round($os.TotalVisibleMemorySize / 1024)
   ram_disponible_mib = [Math]::Round($os.FreePhysicalMemory / 1024)
+  actividad_s = [int]((Get-Date) - $os.LastBootUpTime).TotalSeconds
+  bateria_pct = (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue |
+      Select-Object -First 1 -ExpandProperty EstimatedChargeRemaining)
   discos = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
     @{ unidad = $_.DeviceID; total_gib = [Math]::Round($_.Size / 1GB, 1); libre_gib = [Math]::Round($_.FreeSpace / 1GB, 1) }
   })

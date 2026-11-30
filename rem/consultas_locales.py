@@ -140,3 +140,114 @@ def calcular(a, comprobar):
     visible = str(valor) if isinstance(valor, int) else f"{valor:.12g}"
     return _resultado(f"El resultado es {visible}.", valor=valor)
 
+
+def memoria_guardada(a, servicio, cfg):
+    if servicio is None or not cfg.get("memoria", {}).get("activada"):
+        raise ConsultaError("Activa la memoria en Ajustes para consultar tus recuerdos.")
+    categoria = a["categoria"]
+    recuerdos = servicio.buscar_recuerdos(categoria, categorias=[categoria], limite=6,
+                                          incluir_episodios=cfg.get("personaje", {}).get("episodios", False))
+    if categoria == "preferencia" and not recuerdos:
+        recuerdos = servicio.listar_recuerdos(tipo="preference", incluir_episodios=False)[:6]
+    if not recuerdos:
+        return _resultado("No encuentro recuerdos guardados de ese tipo.", recuerdos=[])
+    datos = []
+    for r in recuerdos:
+        dia = datetime.fromisoformat(r.actualizado_en).date()
+        antiguo = (datetime.now(timezone.utc).date() - dia).days >= 30
+        datos.append(dict(texto=r.valor, fecha=dia.isoformat(), posiblemente_desactualizado=antiguo))
+    lineas = [f"• {r['texto']} (guardado el {r['fecha']}"
+              + (", puede estar desactualizado" if r["posiblemente_desactualizado"] else "") + ")." for r in datos]
+    return _resultado("En tus recuerdos guardados figura lo siguiente.\n" + "\n".join(lineas), recuerdos=datos)
+
+
+def sistema(registro, comprobar, campo):
+    datos = {}
+    if "informacion_sistema" in registro.nombres():
+        res = registro.ejecutar("informacion_sistema", {})
+        if not res.ok:
+            return res
+        datos.update(res.datos or {})
+        mensaje = res.mensaje
+        if datos.get("ram_disponible_mib") is not None and datos.get("ram_total_mib") is not None:
+            usada = datos["ram_total_mib"] - datos["ram_disponible_mib"]
+            datos["ram_usada_mib"] = usada
+            mensaje += f" RAM en uso: {usada / 1024:.1f} GiB."
+    else:
+        mensaje = f"CPU: {platform.processor() or 'sin identificar'}. GPU sin lectura."
+    comprobar()
+    datos["sistema_operativo"] = platform.platform()
+    mensaje += f" Sistema operativo: {datos['sistema_operativo']}."
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+    if psutil is not None:
+        memoria = psutil.virtual_memory()
+        datos.setdefault("ram_usada_mib", (memoria.total - memoria.available) // 2**20)
+        datos.setdefault("ram_total_mib", memoria.total // 2**20)
+        if "ram_disponible_mib" not in datos:
+            mensaje += f" RAM: {datos['ram_usada_mib'] / 1024:.1f} de {datos['ram_total_mib'] / 1024:.1f} GiB en uso."
+        bateria = getattr(psutil, "sensors_battery", lambda: None)()
+        if bateria is not None:
+            datos["bateria_pct"] = bateria.percent
+        if datos.get("cpu_carga_pct") is None:
+            datos["cpu_carga_pct"] = psutil.cpu_percent(interval=.1)
+            mensaje += f" CPU al {datos['cpu_carga_pct']:g} %."
+        datos.setdefault("actividad_s", max(0, int((datetime.now().timestamp() - psutil.boot_time()))))
+    bateria = datos.get("bateria_pct")
+    actividad = datos.get("actividad_s")
+    bateria_texto = f"Batería al {bateria:g} %." if bateria is not None else "No hay lectura de batería."
+    actividad_texto = (f"El equipo lleva {actividad // 3600} h {(actividad // 60) % 60} min encendido."
+                       if actividad is not None else "No hay lectura del tiempo de actividad.")
+    if campo == "ram":
+        total, usada = datos.get("ram_total_mib"), datos.get("ram_usada_mib")
+        mensaje = (f"Estás usando {usada / 1024:.1f} GiB de {total / 1024:.1f} GiB de RAM."
+                   if total is not None and usada is not None else "No hay lectura de RAM.")
+    elif campo == "gpu":
+        nombres = ", ".join(datos.get("gpu", []))
+        lineas = [f"{g['gpu']} al {g['carga_pct']} % de uso, con {g['vram_usada_mib']} de {g['vram_mib']} MiB de VRAM en uso."
+                  for g in datos.get("temperaturas_gpu", [])
+                  if all(g.get(k) is not None for k in ("carga_pct", "vram_usada_mib", "vram_mib"))]
+        mensaje = f"El sistema detecta {nombres}. " if nombres else "El sistema no identificó la GPU. "
+        mensaje += " ".join(lineas) if lineas else "No hay lectura de uso de GPU o VRAM."
+    elif campo == "cpu":
+        nombres = ", ".join(datos.get("cpu", [])) or platform.processor()
+        carga = datos.get("cpu_carga_pct")
+        mensaje = f"Procesador: {nombres or 'sin identificar'}."
+        if carga is not None:
+            mensaje += f" Uso de CPU: {carga:g} %."
+    elif campo == "discos":
+        unidades = [f"{d['unidad']} tiene {d['libre_gib']:g} GiB libres de {d['total_gib']:g} GiB."
+                    for d in datos.get("discos", [])]
+        mensaje = " ".join(unidades) or "No hay lectura de almacenamiento."
+    elif campo == "temperaturas":
+        lecturas = [f"{g['gpu']} a {g['c']:g} °C." for g in datos.get("temperaturas_gpu", [])]
+        lecturas += [f"Zona ACPI a {c:g} °C." for c in datos.get("zonas_acpi_c", [])]
+        mensaje = " ".join(lecturas) or "El equipo no ofrece lecturas de temperatura."
+    elif campo == "bateria":
+        mensaje = bateria_texto
+    elif campo == "actividad":
+        mensaje = actividad_texto
+    elif campo == "sistema":
+        mensaje = f"El sistema operativo es {datos['sistema_operativo']}."
+    else:
+        mensaje += f" {bateria_texto} {actividad_texto}"
+    return _resultado(mensaje, **datos)
+
+
+def herramientas_locales(cfg, registro, memoria):
+    return [
+        Herramienta("fecha_hora", "Consulta la fecha y hora del reloj. Para comparar, pasa dos zonas IANA.",
+                    esquema(modo=texto(8, "hora", "fecha", "ambas", "zona"), zona=texto(80),
+                            otra_zona=texto(80), hasta=texto(10)), "Reloj del sistema", fecha_hora),
+        Herramienta("calculadora", "Evalúa aritmética o conversiones de unidades.",
+                    esquema(("expresion",), expresion=texto(160)), "Calculadora local", calcular),
+        Herramienta("consultar_memoria", "Lee preferencias o pendientes de SQLite.",
+                    esquema(("categoria",), categoria=texto(12, "preferencia", "pendiente", "proyecto")),
+                    "Memoria SQLite", lambda a, _: memoria_guardada(a, memoria(), cfg)),
+        Herramienta("informacion_sistema", "Lee recursos, hardware y estado del equipo.",
+                    esquema(campo=texto(12, "todo", "ram", "gpu", "cpu", "discos", "bateria", "actividad",
+                                        "temperaturas", "sistema")),
+                    "Sistema operativo", lambda a, c: sistema(registro, c, a.get("campo", "todo")), 18),
+    ]
