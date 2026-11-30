@@ -19,6 +19,8 @@ from .arquitectura import EventBus, crear_proveedor
 from .personaje import Personaje
 from .ambiente import Ambiente, Iniciativa
 from .cerebro import Cerebro
+from .consultas import ConsultaError
+from .consultas_web import endpoint_searxng
 from .cli import AppRem, _abrir_memoria
 from .comportamiento import FRECUENCIAS, MODOS, ajustes_validos
 from .estilo import bloque_codigo
@@ -52,6 +54,7 @@ class Senales(QObject):
     expresion = Signal(object)
     metricas = Signal(object)
     reconocimiento = Signal(float)
+    consulta = Signal(object)
 
 
 class Ventana(QObject):
@@ -69,6 +72,7 @@ class Ventana(QObject):
     expresionCambiada = Signal()
     personajeCambiado = Signal()
     propuestaCambiada = Signal()
+    consultaCambiada = Signal()
 
     def __init__(self):
         super().__init__()
@@ -137,6 +141,7 @@ class Ventana(QObject):
         self._vestuario = Galeria(self)
         self.cargar_avatar()
         self.chat = Conversacion(self)
+        self._consulta_estado = ''
         self.envolvente = Envolvente(time.monotonic, self.vozCambiada.emit, self)
         self.espera_voz = QTimer(self, interval=160)
         self.espera_voz.timeout.connect(self.comprobar_voz_pendiente)
@@ -144,6 +149,7 @@ class Ventana(QObject):
         self.s.fin_captura.connect(self._fin_captura)
         self.s.texto.connect(self.agregar_texto)
         self.s.estado.connect(self.mostrar_estado)
+        self.s.consulta.connect(self._mostrar_consulta)
         self.s.fin.connect(self.terminar)
         self.s.escuchado.connect(self.recibir_voz)
         self.s.conexion.connect(self.mostrar_conexion)
@@ -417,19 +423,76 @@ class Ventana(QObject):
             'historial': '\n'.join(self.registro.acciones.resumen()),
         }
 
+    @Slot(result='QVariantMap')
+    def opcionesConsultas(self):
+        motor = self.cerebro.consultas
+        historial = ['{} · {} · {}'.format(h['fecha'][:16].replace('T', ' ') + ' UTC',
+                    h['herramienta'].replace('_', ' '), h['fuente'] or 'sin resultado')
+                    for h in motor.historial()]
+        return dict(motor.opciones, historial='\n'.join(historial),
+                    herramientas=[dict(id=n, activo=motor.permitido(n)) for n in motor.herramientas])
+
+    @Slot()
+    def limpiarConsultas(self):
+        self.cerebro.consultas.limpiar()
+
+    @Property(str, notify=consultaCambiada)
+    def estadoConsulta(self):
+        return self._consulta_estado
+
+    @Slot(object)
+    def _mostrar_consulta(self, evento):
+        if evento is None:
+            self._consulta_estado = ''
+        elif evento['tipo'] == 'consulta_inicio':
+            nombre = evento['nombre'].replace('_', ' ')
+            self._consulta_estado = f'Consultando · {nombre}'
+        else:
+            res = evento['resultado']
+            nombre = (evento['nombre'] or 'consulta').replace('_', ' ')
+            self._consulta_estado = f'{nombre} · {res.fuente}' if res.ok else f'{nombre} · sin resultado'
+            datos = res.datos or {}
+            if datos.get('cache'):
+                self._consulta_estado += ' · caché'
+            enlaces = [r['url'] for r in datos.get('resultados', [])]
+            if datos.get('url'):
+                enlaces.append(datos['url'])
+            self.chat.enlaces_consulta = enlaces
+        self.consultaCambiada.emit()
+
     @Slot('QVariantMap', str, result=str)
-    def guardarHerramientas(self, permisos, carpetas):
+    @Slot('QVariantMap', str, 'QVariantMap', result=str)
+    def guardarHerramientas(self, permisos, carpetas, consultas=None):
+        if self.ocupada:
+            return 'Espera a que termine el turno.'
         rutas = list(dict.fromkeys(p.strip() for p in carpetas.splitlines() if p.strip()))
         for ruta in rutas:
             if not self.registro.raiz_valida(Path(ruta)):
                 return f'Carpeta no válida: {ruta}. Elige una ruta local absoluta y existente.'
         opciones = dict(self.cfg['herramientas'], carpetas_permitidas=rutas,
                         permisos={n: permisos[n] for n in self.registro.nombres() if type(permisos.get(n)) is bool})
+        cambios = dict(herramientas=opciones)
+        if consultas is not None:
+            ciudad = str(consultas.get('ciudad', '')).strip()
+            searxng = str(consultas.get('searxng', '')).strip()
+            limite = consultas.get('solicitudes_minuto')
+            if len(ciudad) > 90 or (ciudad and not ciudad.isprintable()) or type(limite) is not int or not 1 <= limite <= 120:
+                return 'Revisa la ciudad y el límite de solicitudes (1–120).'
+            if searxng:
+                try:
+                    endpoint_searxng(searxng)
+                except ConsultaError as e:
+                    return str(e)
+            controles = consultas.get('permisos', {})
+            cambios['consultas'] = dict(internet=consultas.get('internet') is True, ciudad=ciudad, searxng=searxng,
+                                        solicitudes_minuto=limite,
+                                        permisos={n: controles[n] for n in self.cerebro.consultas.herramientas
+                                                  if type(controles.get(n)) is bool})
         try:
-            config.guardar(dict(self.cfg, herramientas=opciones))
+            config.guardar(dict(self.cfg, **cambios))
         except OSError:
             return 'No se pudieron guardar los permisos de las herramientas.'
-        self.cfg['herramientas'] = opciones
+        self.cfg.update(cambios)
         return ''
 
     def _mostrar_captura(self, mensaje):
@@ -763,6 +826,7 @@ class Ventana(QObject):
         return True
 
     def iniciar_turno(self, texto):
+        self._mostrar_consulta(None)
         propuesta = self.iniciativa.ultima if time.monotonic() <= self._propuesta_hasta else ''
         self.descartarPropuesta()
         self.iniciativa.sin_respuesta = False
@@ -822,9 +886,20 @@ class Ventana(QObject):
 
         def trabajo():
             error = ''
+            voz_consulta = None
+
+            def eventos_consulta(evento):
+                nonlocal voz_consulta
+                if evento['tipo'] in ('consulta_inicio', 'consulta_fin'):
+                    if evento['tipo'] == 'consulta_fin':
+                        voz_consulta = evento['resultado'].voz
+                    if not cancelacion.cancelada:
+                        self.s.consulta.emit(evento)
 
             def texto_recibido(fragmento):
                 self.s.texto.emit(fragmento)
+                if voz_consulta:
+                    fragmento = voz_consulta
                 if not cancelacion.cancelada and fragmento.strip() and not bloque_codigo(fragmento):
                     pauta = expresion.interpretar(fragmento)
                     encolada = self.hablante.decir(fragmento, pauta, turno)
@@ -857,6 +932,7 @@ class Ventana(QObject):
                 else:
                     with self._llm_gaming, self._contexto_gaming(perfil, sesion):
                         resultado = self.cerebro.responder(texto, al_texto=texto_recibido, confirmar=confirmar,
+                                                           al_evento=eventos_consulta,
                                                            cancelacion=cancelacion, markdown=True,
                                                            propuesta=propuesta if not perfil and host_local(self.cfg['ollama']['host']) else '',
                                                            matiz=matiz if not perfil else '')
@@ -908,6 +984,9 @@ class Ventana(QObject):
     @Slot(str)
     def terminar(self, error=''):
         self.chat.terminar()
+        if self._consulta_estado.startswith('Consultando'):
+            self._consulta_estado = 'Consulta cancelada' if self.cancelacion and self.cancelacion.cancelada else ''
+            self.consultaCambiada.emit()
         self.ocupada = False
         self.cancelacion = None
         if error:

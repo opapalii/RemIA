@@ -553,7 +553,8 @@ ApplicationWindow {
                         }
                         Label {
                             Layout.maximumWidth: Math.max(115, compositor.width * .36)
-                            text: rem.estado
+                            text: (rem.fase === "lista" || rem.fase === "pensando")
+                                  ? (rem.estadoConsulta || rem.estado) : rem.estado
                             color: rem.fase === "aviso" ? "#8a345f" : Theme.secundaria
                             font.pixelSize: 12
                             elide: Text.ElideRight

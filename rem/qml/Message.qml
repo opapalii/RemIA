@@ -74,6 +74,10 @@ Item {
             persistentSelection: true
             wrapMode: TextEdit.Wrap
             Accessible.name: fila.autor
+            onLinkActivated: function(link) {
+                if (fila.formato.startsWith('<div id="fuentesConsulta">') && link.startsWith("https://"))
+                    Qt.openUrlExternally(link)
+            }
         }
     }
 }

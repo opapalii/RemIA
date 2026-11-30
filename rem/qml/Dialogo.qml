@@ -44,6 +44,15 @@ Rectangle {
                 onClicked: caja.saltado = true
             }
         }
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: caja.rem.estadoConsulta || ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: "#e0caff"
+            font.pixelSize: 11
+        }
         ScrollView {
             id: lectura
             Layout.fillWidth: true

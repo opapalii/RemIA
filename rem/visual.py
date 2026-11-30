@@ -1,4 +1,5 @@
 """Modelo del chat y envolvente de voz para Qt Quick."""
+from html import escape
 
 from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, QTimer, Signal
 from PySide6.QtGui import QTextCursor, QTextDocument, QTextFormat
@@ -36,6 +37,7 @@ class Conversacion(QAbstractListModel):
         self.filas = []
         self.actual = None
         self.pendiente = ''
+        self.enlaces_consulta = None
         self.timer = QTimer(self, interval=42, singleShot=True)
         self.timer.timeout.connect(self.volcar)
 
@@ -94,8 +96,15 @@ class Conversacion(QAbstractListModel):
         self.volcar()
         if self.actual is not None:
             texto = self.filas[self.actual][1]
-            self.actualizar(texto, markdown(texto))
+            if self.enlaces_consulta is None:
+                formato = markdown(texto)
+            else:
+                lineas = [f'<a href="{escape(linea)}">{escape(linea)}</a>'
+                          if linea in self.enlaces_consulta else escape(linea) for linea in texto.splitlines()]
+                formato = '<div id="fuentesConsulta">' + '<br>'.join(lineas) + '</div>' if self.enlaces_consulta else ''
+            self.actualizar(texto, formato)
             self.actual = None
+        self.enlaces_consulta = None
 
 
 class Envolvente:

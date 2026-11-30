@@ -19,6 +19,7 @@ Drawer {
     property string resultado: ""
     property var valores: ({})
     property var herramientas: ({})
+    property var consultas: ({})
 
     function cargar() {
         resultado = ""
@@ -42,6 +43,11 @@ Drawer {
         visionImagen.checked = permisos.imagen
         herramientas = rem.opcionesHerramientas ? rem.opcionesHerramientas() : ({})
         carpetasTools.text = herramientas.carpetas || ""
+        consultas = rem.opcionesConsultas ? rem.opcionesConsultas() : ({})
+        accesoInternet.checked = consultas.internet || false
+        ciudadConsulta.text = consultas.ciudad || ""
+        proveedorWeb.text = consultas.searxng || ""
+        limiteConsulta.value = consultas.solicitudes_minuto || 12
         gaming.cargar()
     }
 
@@ -450,6 +456,53 @@ Drawer {
                     visible: ajustes.pagina === 4
                     Layout.fillWidth: true
                     spacing: 6
+                    Encabezado { text: "Consultas y fuentes" }
+                    CheckBox { id: accesoInternet; text: "Permitir consultas a Internet" }
+                    Label { text: "Ciudad meteorológica" }
+                    TextField {
+                        id: ciudadConsulta
+                        Layout.fillWidth: true
+                        placeholderText: "Barcelona, ES"
+                        Accessible.name: "Ciudad meteorológica"
+                        maximumLength: 90
+                    }
+                    Label { text: "Instancia SearXNG" }
+                    TextField {
+                        id: proveedorWeb
+                        Layout.fillWidth: true
+                        placeholderText: "https://buscador.example"
+                        Accessible.name: "Instancia SearXNG"
+                        maximumLength: 2000
+                    }
+                    RowLayout {
+                        Label { text: "Solicitudes de red por minuto" }
+                        SpinBox { id: limiteConsulta; from: 1; to: 120; editable: true }
+                    }
+                    Repeater {
+                        id: permisosConsulta
+                        model: ajustes.consultas.herramientas || []
+                        delegate: CheckBox {
+                            required property var modelData
+                            text: modelData.id.replace(/_/g, " ")
+                            checked: modelData.activo
+                        }
+                    }
+                    Encabezado { text: "Historial de consultas" }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        text: ajustes.consultas.historial || "Todavía no hay consultas registradas."
+                    }
+                    Button {
+                        text: "Limpiar historial de consultas"
+                        enabled: !!ajustes.consultas.historial
+                        onClicked: {
+                            rem.limpiarConsultas()
+                            const actuales = rem.opcionesConsultas()
+                            ajustes.consultas = Object.assign({}, ajustes.consultas, {historial: actuales.historial})
+                        }
+                    }
                     Encabezado { text: "Permisos por herramienta" }
                     Ayuda { text: "RemIA pide confirmación antes de cambiar algo en Windows." }
                     Repeater {
@@ -515,7 +568,15 @@ Drawer {
                         const control = permisosTools.itemAt(i)
                         permisos[control.modelData.id] = control.checked
                     }
-                    ajustes.resultado = rem.guardarHerramientas(permisos, carpetasTools.text)
+                    const permisosLectura = ({})
+                    for (let i = 0; i < permisosConsulta.count; ++i) {
+                        const control = permisosConsulta.itemAt(i)
+                        permisosLectura[control.modelData.id] = control.checked
+                    }
+                    ajustes.resultado = rem.guardarHerramientas(permisos, carpetasTools.text, {
+                        permisos: permisosLectura, internet: accesoInternet.checked, ciudad: ciudadConsulta.text,
+                        searxng: proveedorWeb.text, solicitudes_minuto: limiteConsulta.value
+                    })
                     if (!ajustes.resultado.length)
                         ajustes.close()
                     return
