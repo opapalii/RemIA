@@ -61,6 +61,9 @@ class Resultado:
     verificado: bool = False
     datos: dict = None
     directo: str = None  # frase corta para el usuario (evita una segunda llamada al modelo)
+    fuente: str = None
+    consultado_en: str = None
+    voz: str = None
 
     def para_modelo(self):
         d = {"ok": self.ok, "comprobado": self.verificado, "mensaje": self.mensaje}
@@ -231,7 +234,7 @@ class Registro:
 
         self._anadir("informacion_sistema", "Consulta hardware local: CPU, GPU, RAM, temperaturas y discos.",
                      {}, [], self._informacion_sistema)
-        self._anadir("aplicaciones_abiertas", "Enumera aplicaciones con ventanas abiertas y sus títulos.",
+        self._anadir("aplicaciones_abiertas", "Enumera aplicaciones con ventanas abiertas, con autorización.",
                      {}, [], self._aplicaciones_abiertas)
         self._anadir("gestionar_ventana", "Minimiza, maximiza o restaura una ventana por título o aplicación exactos.",
                      {"accion": opciones("minimizar", "maximizar", "restaurar"),
@@ -449,7 +452,7 @@ class Registro:
                 return destino
             a = dict(a, destino=destino)
         lectura = consulta_local(nombre, a)
-        if not lectura or nombre in self._h.get("confirmar", []):
+        if not lectura or nombre == "aplicaciones_abiertas" or nombre in self._h.get("confirmar", []):
             if res := bloqueo():
                 return res
             try:
@@ -717,13 +720,12 @@ class Registro:
 
     def _aplicaciones_abiertas(self, a):
         encontradas = windows.ventanas()
-        abiertas = [{k: v[k] for k in ("aplicacion", "titulo")} for v in encontradas]
-        apps = ", ".join(sorted({v["aplicacion"] for v in abiertas}, key=str.casefold)[:20])
+        nombres = sorted({v["aplicacion"] for v in encontradas}, key=str.casefold)
+        apps = ", ".join(nombres[:20])
         msg = f"Aplicaciones con ventanas abiertas: {apps}." if apps else "No hay otras aplicaciones con ventanas abiertas."
-        if abiertas:
-            titulos = "; ".join(v["titulo"][:100] for v in abiertas[:8])
-            msg += f" Ventanas: {titulos}." + (" Hay más ventanas." if len(abiertas) > 8 else "")
-        return Resultado(True, msg, True, {"ventanas": abiertas}, directo=msg)
+        if len(nombres) > 20:
+            msg += " Hay más aplicaciones."
+        return Resultado(True, msg, True, {"aplicaciones": nombres}, directo=msg)
 
     def _gestionar_ventana(self, a):
         ok, verificado, msg = windows.cambiar_ventana(a["ventana"], a["accion"])
