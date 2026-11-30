@@ -98,8 +98,10 @@ class Salida:
         self._cerrar_linea()
         if ev.get("privado"):
             self.turno_privado = True
-            if ev["tipo"] == "herramienta":
+            if ev["tipo"] in ("herramienta", "consulta_inicio"):
                 print("  [herramienta] " + "".join(c for c in ev["nombre"] if c.isalnum() or c == "_")[:40])
+            elif ev["tipo"] == "consulta_fin" and ev["resultado"].fuente:
+                print("  [fuente] " + ev["resultado"].fuente)
             return
         if ev["tipo"] == "recuerdo":
             print(f"  [recuerdo] {ev['texto']}")
@@ -163,12 +165,20 @@ def _turno(cerebro, texto, salida, hablante=None):
 
     def trabajo():
         try:
+            voz_consulta = None
+
+            def al_evento(evento):
+                nonlocal voz_consulta
+                if evento["tipo"] == "consulta_fin":
+                    voz_consulta = evento["resultado"].voz
+                salida.evento(evento)
+
             def al_texto(s):
                 salida.texto(s)
                 if hablante:
-                    hablante.decir(s)    # cada frase suena en cuanto está lista
+                    hablante.decir(voz_consulta or s)
             caja_res["r"] = cerebro.responder(texto, al_texto=al_texto,
-                                              al_evento=salida.evento, confirmar=confirmar,
+                                              al_evento=al_evento, confirmar=confirmar,
                                               cancelacion=cancelacion)
         except OllamaError as e:
             caja_res["e"] = str(e)

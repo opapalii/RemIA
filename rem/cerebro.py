@@ -8,6 +8,7 @@ Cada cosa en su sitio, para que no se contradigan:
 """
 import random
 import re
+import threading
 import time
 import json
 from urllib.parse import urlsplit
@@ -31,6 +32,10 @@ from .rutinas import Resolutor, Rutina, describir_paso, ejecutar as ejecutar_rut
 from .texto import sin_acentos
 from .vision import ErrorVision, host_local
 from .herramientas import Resultado, consulta_local
+from .consultas import MotorConsultas, intencion_consulta
+from .consultas_locales import herramientas_locales
+from .consultas_web import herramientas_web
+from .meteorologia import Meteorologia
 
 SISTEMA = (
     "IDENTIDAD: Eres Rem, una compañera virtual femenina, dulce, curiosa y con carácter. "
@@ -176,6 +181,9 @@ class Cerebro:
         self.app = app   # objeto con estado_voz(), activar_voz() y desactivar_voz()
         self.rutinas = rutinas   # Almacen de rutinas.json (lo que tú programas)
         self.memoria = memoria
+        self.consultas = MotorConsultas(cfg, herramientas_locales(cfg, registro, lambda: self.memoria))
+        self.consultas.registrar(Meteorologia(self.consultas).herramienta(), *herramientas_web(self.consultas))
+        self._ultima_consulta = None
         self.resolutor = Resolutor(registro.apps) if rutinas is not None else None
         self.gob = Gobernador(lambda: self.perfil.nombre if self.perfil else "")
         self.historial = []  # solo pares usuario/asistente: el contexto corto mantiene a Rem ágil
@@ -205,6 +213,7 @@ class Cerebro:
 
     def reiniciar(self):
         self._confirmacion_memoria = False
+        self._ultima_consulta = None
         self.historial.clear()
         self.tono, self._tono_restantes = "normal", 0
 
@@ -481,6 +490,7 @@ class Cerebro:
             if m["primer_token_s"] is None:
                 m["primer_token_s"] = time.perf_counter() - t_ini
             if al_texto:
+                m.setdefault("primer_fragmento_s", time.perf_counter() - t_ini)
                 al_texto(g if markdown else g + " ")
         for evento in self._proveedor_actual.chat(
                 self.modelo, mensajes, herramientas, self._opciones(vuelta) if opciones is None else opciones,
@@ -637,6 +647,85 @@ class Cerebro:
         m.pop("_eval_s")
         self.ultima = m
 
+    def _elegir_consulta(self, texto, candidatos, cancelacion, m, t_ini):
+        disponibles = [self.consultas.herramientas[n] for n in candidatos
+                       if n != "pagina_web" and self.consultas.permitido(n)]
+        if not disponibles:
+            return None
+        fichas = [{h.id: {"descripcion": h.descripcion, "argumentos": h.esquema["properties"]}}
+                  for h in disponibles]
+        mensajes = [{"role": "system", "content": 'Selecciona una consulta. Devuelve solo JSON '
+                     'con "herramienta" y "argumentos", o {}. Copia ciudad, zona o consulta literalmente '
+                     'del mensaje recibido. Opciones: ' + json.dumps(fichas, ensure_ascii=False)},
+                    {"role": "user", "content": texto}]
+        clasificacion = Cancelacion()
+        detener = clasificacion.cancelar
+        cancelacion.registrar(detener)
+        limite = threading.Timer(8, detener)
+        limite.daemon = True
+        limite.start()
+        try:
+            self._vuelta(mensajes, None, None, clasificacion, m, t_ini, 0,
+                         opciones={**self._opciones(0), "num_predict": 96, "temperature": 0},
+                         gobernador=Gobernador(lambda: ""))
+            seleccion = json.loads(m["crudo"])
+        except (LLMError, ValueError):
+            return None
+        finally:
+            limite.cancel()
+            cancelacion.quitar(detener)
+        if not isinstance(seleccion, dict) or set(seleccion) != {"herramienta", "argumentos"}:
+            return None
+        nombre, args = seleccion["herramienta"], seleccion["argumentos"]
+        if not any(nombre == h.id for h in disponibles) or not isinstance(args, dict):
+            return None
+        for campo in {"ciudad", "zona", "otra_zona", "consulta", "hasta", "dia"} & args.keys():
+            dato = args[campo]
+            if not isinstance(dato, str) or not dato.strip() or sin_acentos(dato) not in sin_acentos(texto):
+                return None
+        return nombre, args
+
+    def _responder_consulta(self, texto, al_texto, al_evento, confirmar, cancelacion, m, t_ini):
+        ciudad = self._ultima_consulta
+        orden = intencion_consulta(texto, ciudad)
+        if orden is None:
+            return None
+        if orden[0] == "aplicaciones_abiertas":
+            # La acción existente mantiene su autorización y el registro local.
+            if "aplicaciones_abiertas" not in self.registro.nombres():
+                return None
+            res, accion = self._ejecutar_herramienta(*orden, confirmar, cancelacion, al_evento)
+            nombre = orden[0]
+        else:
+            if len(orden) != 2 or not isinstance(orden[1], dict):
+                candidatos = orden
+                if all(self.consultas.herramientas[n].internet for n in candidatos) and (
+                        self.en_juego or not self.consultas.opciones.get("internet", False)):
+                    orden = (candidatos[0], {})
+                else:
+                    orden = self._elegir_consulta(texto, candidatos, cancelacion, m, t_ini)
+            nombre = orden[0] if orden else None
+            args = orden[1] if orden else {}
+            if nombre is not None and al_evento:
+                al_evento({"tipo": "consulta_inicio", "nombre": nombre, "privado": True})
+            res = (self.consultas.ejecutar(nombre, args, cancelacion, internet=not self.en_juego) if nombre else
+                   Resultado(False, "¿Puedes concretar qué dato quieres que consulte?"))
+            accion = {"herramienta": nombre, "ok": res.ok, "comprobado": res.verificado, "datos": res.datos,
+                      "fuente": res.fuente, "consultado_en": res.consultado_en}
+            if al_evento:
+                al_evento({"tipo": "consulta_fin", "nombre": nombre, "resultado": res, "privado": True})
+        final = "" if cancelacion.cancelada else res.directo or res.mensaje
+        if final:
+            if res.ok and nombre == "meteorologia" and not self.en_juego:
+                self._ultima_consulta = res.datos["ciudad"]
+            m["primer_fragmento_s"] = time.perf_counter() - t_ini
+            if al_texto:
+                al_texto(final)
+        self._cerrar(m, t_ini)
+        m["tono"] = self.tono
+        return {"texto": final, "acciones": [accion], "metricas": m, "consulta": True,
+                "cancelado": cancelacion.cancelada, "error": None, "tono": self.tono, "intencion": nombre}
+
     def responder(self, texto, al_texto=None, al_evento=None, confirmar=None, cancelacion=None, *, markdown=False,
                   propuesta='', matiz=''):
         """Procesa un turno. Devuelve un diccionario:
@@ -669,6 +758,10 @@ class Cerebro:
                     "cancelado": False, "error": None, "tono": self.tono, "intencion": None}
 
         seguro = getattr(self.registro, "seguro", False) is True
+        if seguro and self.modo_herramientas != "nunca":
+            consulta = self._responder_consulta(texto, al_texto, al_evento, confirmar, cancelacion, m, t_ini)
+            if consulta is not None:
+                return consulta
         if seguro and self.modo_herramientas != "nunca" and (orden := self.registro.orden_directa(texto)):
             res, accion = self._ejecutar_herramienta(*orden, confirmar, cancelacion, al_evento)
             final = "" if cancelacion.cancelada else res.directo or res.mensaje

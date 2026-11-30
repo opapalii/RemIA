@@ -94,6 +94,8 @@ PREDETERMINADA = {
             }
         },
     },
+    "consultas": {"internet": False, "ciudad": "", "searxng": "", "solicitudes_minuto": 12,
+                  "permisos": {}},
     "registro": {"acciones": True},
     "musica": {   # Spotify. La API es OPCIONAL (desde feb-2026 exige Premium al dueño de la app)
         "client_id": "",

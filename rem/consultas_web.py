@@ -102,3 +102,119 @@ def descargar(url, comprobar, limite, *, local=False, formato="json"):
             raise
         raise ConsultaError("No he podido obtener datos actualizados del servicio.")
 
+
+def endpoint_searxng(url):
+    p = _url(url, local=True)
+    if p.query or p.fragment:
+        raise ConsultaError("Configura la URL base o /search sin parámetros ni fragmentos.")
+    return url.rstrip("/") + ("" if p.path.rstrip("/").endswith("/search") else "/search")
+
+
+def _limpio(valor, longitud):
+    if not isinstance(valor, str):
+        return ""
+    seguro = "".join(c if c.isprintable() or c.isspace() else " " for c in valor)
+    return " ".join(seguro.split())[:longitud]
+
+
+class _Pagina(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.etiqueta = None
+        self.ignorar = None
+        self.titulo = ""
+        self.parrafos = []
+        self.principales = []
+        self.principal = 0
+        self.partes = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style", "template", "noscript"} and self.ignorar is None:
+            self.ignorar = tag
+        elif tag in {"main", "article"} and self.ignorar is None:
+            self.principal += 1
+        elif tag in {"title", "p", "h1", "h2"} and self.ignorar is None:
+            self.etiqueta = tag
+            self.partes = []
+
+    def handle_endtag(self, tag):
+        if tag == self.ignorar:
+            self.ignorar = None
+        elif tag in {"main", "article"} and self.ignorar is None:
+            self.principal = max(0, self.principal - 1)
+        elif tag == self.etiqueta and self.ignorar is None:
+            linea = _limpio("".join(self.partes), 340)
+            if tag == "title":
+                self.titulo = linea
+            elif linea:
+                grupo = self.principales if self.principal else self.parrafos
+                if len(grupo) < 6 and linea not in grupo:
+                    grupo.append(linea)
+            self.etiqueta = None
+
+    def handle_data(self, data):
+        if self.etiqueta and not self.ignorar:
+            self.partes.append(data)
+
+
+def buscar(args, comprobar, motor):
+    base = motor.opciones.get("searxng", "").strip()
+    if not base:
+        raise ConsultaError("No hay proveedor de búsqueda configurado. Puedes indicar una instancia SearXNG en Ajustes.")
+    periodo = args.get("periodo", "todo")
+    parametros = dict(q=args["consulta"], format="json", language="es", safesearch=2)
+    if periodo != "todo":
+        parametros["time_range"] = {"dia": "day", "mes": "month", "ano": "year"}[periodo]
+    respuesta = descargar(endpoint_searxng(base) + "?" + urlencode(parametros), comprobar,
+                          motor.autorizar_red, local=True)
+    resultados = []
+    for r in respuesta.get("results", [])[:20]:
+        if not isinstance(r, dict):
+            continue
+        url = r.get("url")
+        if not isinstance(url, str):
+            continue
+        try:
+            _url(url)
+        except ConsultaError:
+            continue
+        titulo = _limpio(r.get("title"), 150)
+        if not titulo:
+            continue
+        fecha = r.get("publishedDate")
+        if not isinstance(fecha, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[T ][\d:+.Z-]+)?", fecha):
+            fecha = None
+        resultados.append(dict(titulo=titulo, url=url, fragmento=_limpio(r.get("content"), 300), fecha=fecha))
+        if len(resultados) == 4:
+            break
+    if not resultados:
+        return Resultado(True, "La búsqueda no devolvió resultados utilizables.", True, {"resultados": []})
+    lineas = [f"• {r['titulo']} ({r['fecha'] or 'fecha sin confirmar'})\n{r['fragmento']}\n{r['url']}"
+              for r in resultados]
+    enc = "Resultados de SearXNG." if periodo == "todo" else "Resultados de SearXNG con filtro de fecha solicitado."
+    return Resultado(True, enc + "\n\n" + "\n\n".join(lineas), True, {"resultados": resultados},
+                     voz="Te dejo las fuentes de la búsqueda en el diálogo.")
+
+
+def leer_pagina(args, comprobar, motor):
+    url = args["url"]
+    pagina = _Pagina()
+    pagina.feed(descargar(url, comprobar, motor.autorizar_red, formato="html"))
+    parrafos = pagina.principales or pagina.parrafos
+    if not parrafos:
+        raise ConsultaError("La página no ofreció texto en un formato que pueda consultar.")
+    limite = parrafos[:3]
+    encabezado = f"Extracto de {pagina.titulo or _url(url).hostname}."
+    return Resultado(True, encabezado + "\n\n" + "\n\n".join(limite) + "\n\n" + url,
+                     True, dict(url=url, titulo=pagina.titulo, extractos=limite),
+                     voz="Te dejo el enlace y un extracto en el diálogo.")
+
+
+def herramientas_web(motor):
+    return [
+        Herramienta("buscar_web", "Busca información pública. Para actualidad especifica dia, mes o ano.",
+                    esquema(("consulta",), consulta=texto(250), periodo=texto(4, "todo", "dia", "mes", "ano")),
+                    "SearXNG", lambda a, c: buscar(a, c, motor), 9, True),
+        Herramienta("pagina_web", "Extrae texto de una página pública HTTPS indicada por el usuario.",
+                    esquema(("url",), url=texto(2000)), "Página pública", lambda a, c: leer_pagina(a, c, motor), 9, True),
+    ]
