@@ -818,18 +818,10 @@ class Cerebro:
         acciones, final, cancelado, usado_fallback = [], "", False, False
         try:
             for vuelta in range(max_vueltas + 1):
-                esquemas = self.registro.esquemas() if usar and vuelta < max_vueltas else None
-                if esquemas and self.en_juego:
-                    esquemas_gaming = []
-                    for e in esquemas:
-                        funcion = e["function"]
-                        if consulta_local(funcion["name"], {}):
-                            esquemas_gaming.append(e)
-                        elif funcion["name"] == "volumen":
-                            parametros = dict(funcion["parameters"], properties={
-                                "accion": {"type": "string", "enum": ["consultar"]}})
-                            esquemas_gaming.append(dict(e, function=dict(funcion, parameters=parametros)))
-                    esquemas = esquemas_gaming
+                esquemas = ((self.registro.esquemas_consulta() if seguro else self.registro.esquemas())
+                            if usar and vuelta < max_vueltas else None)
+                if esquemas and self.en_juego and not seguro:
+                    esquemas = [e for e in esquemas if consulta_local(e["function"]["name"], {})]
                 try:
                     texto_vuelta, llamadas = self._vuelta(mensajes, esquemas, al_texto, cancelacion,
                                                           m, t_ini, vuelta, markdown)
@@ -852,6 +844,9 @@ class Cerebro:
                 resultados = []
                 for ll in llamadas:
                     nom, args = _extraer_llamada(ll)
+                    if seguro and (not consulta_local(nom, args)
+                                   or not any(e["function"]["name"] == nom for e in esquemas)):
+                        continue
                     res, accion = self._ejecutar_herramienta(nom, args, confirmar, cancelacion, al_evento)
                     acciones.append(accion)
                     if not seguro:
@@ -861,6 +856,11 @@ class Cerebro:
                         break
                 if cancelacion.cancelada:
                     raise LLMCancelled()
+                if seguro and not resultados:
+                    final = texto_vuelta or "Solo puedo actuar a partir de una orden directa."
+                    if final != texto_vuelta and al_texto:
+                        al_texto(final)
+                    break
                 modo = self.modo_respuesta
                 if seguro and resultados:
                     final = " ".join(dict.fromkeys(r.directo or r.mensaje for r in resultados))

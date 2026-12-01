@@ -43,6 +43,20 @@ _SOLO_LECTURA = {"hora_actual", "buscar_archivos", "informacion_sistema", "aplic
 def consulta_local(nombre, argumentos):
     return nombre in _SOLO_LECTURA or (nombre == "volumen" and isinstance(argumentos, dict)
                                       and argumentos.get("accion") == "consultar")
+
+
+def riesgo(nombre, argumentos):
+    if nombre in ("aplicaciones_abiertas", "aplicacion_activa"):
+        return "privacidad"
+    if consulta_local(nombre, argumentos):
+        return "consulta"
+    if nombre == "gestionar_ventana" and argumentos.get("accion") == "cerrar":
+        return "sensible"
+    if nombre in ("abrir_url", "ejecutar_tarea") or argumentos.get("operacion") in ("cancelar", "eliminar"):
+        return "sensible"
+    return "reversible"
+
+
 _BLOQUEADOS = re.compile(
     r"^(?:cmd|powershell.*|pwsh|wt|windowsterminal|wscript|cscript|mshta|rundll32|regsvr32|"
     r"runas|mmc|regedit|winget|bash|wsl|python.*|py|node|msiexec|.*setup.*|.*unins.*)$", re.I)
@@ -221,6 +235,9 @@ class Registro:
 
     def nombres(self):
         return list(self._tools)
+
+    def esquemas_consulta(self):
+        return [e for e in self.esquemas() if consulta_local(e["function"]["name"], {})]
 
     def esquemas(self):
         """Lista de herramientas en el formato que entiende Ollama."""
@@ -411,12 +428,15 @@ class Registro:
         denegado = Resultado(False, "Permiso desactivado para esta herramienta.",
                              directo="Esta herramienta está desactivada en Ajustes.")
         cancelado = Resultado(False, "Acción cancelada.", directo="Acción cancelada.")
+        lectura = consulta_local(nombre, a)
 
         def bloqueo():
             if cancelacion and cancelacion.cancelada:
                 return cancelado
             if not self.permitido(nombre):
                 return denegado
+            if not lectura and self._h.get("acciones_activas", True) is not True:
+                return Resultado(False, "Las acciones de escritorio están desactivadas en Ajustes.")
             return None
 
         if res := bloqueo():
@@ -451,8 +471,7 @@ class Registro:
             if isinstance(destino, Resultado):
                 return destino
             a = dict(a, destino=destino)
-        lectura = consulta_local(nombre, a)
-        if not lectura or nombre == "aplicaciones_abiertas" or nombre in self._h.get("confirmar", []):
+        if riesgo(nombre, a) != "consulta" or nombre in self._h.get("confirmar", []):
             if res := bloqueo():
                 return res
             try:
@@ -753,7 +772,8 @@ class Registro:
 
     def _vigente(self, nombre):
         _, cancelacion = _TURNO.get()
-        return not self.seguro or (self.permitido(nombre) and not (cancelacion and cancelacion.cancelada))
+        return not self.seguro or (self._h.get("acciones_activas", True) is True and self.permitido(nombre)
+                                   and not (cancelacion and cancelacion.cancelada))
 
     def _hora_actual(self, a):
         ahora = self.reloj()

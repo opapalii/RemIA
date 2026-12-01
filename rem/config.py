@@ -78,6 +78,7 @@ PREDETERMINADA = {
         "recuperar_contexto": True,
     },
     "herramientas": {
+        "acciones_activas": True,
         # En Windows, no se busca hasta que el usuario autorice carpetas explícitamente.
         "carpetas_permitidas": [],
         "permisos": {},

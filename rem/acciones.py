@@ -42,6 +42,7 @@ class RegistroAcciones:
         estado = ("comprobada" if resultado.verificado else "enviada") if resultado.ok else {
             "Acción cancelada.": "cancelada",
             "Permiso desactivado para esta herramienta.": "sin permiso",
+            "Las acciones de escritorio están desactivadas en Ajustes.": "sin permiso",
         }.get(resultado.mensaje, "fallida")
         linea = json.dumps({
             "fecha": datetime.now().astimezone().isoformat(timespec="seconds"),
