@@ -561,13 +561,15 @@ def main(argv=None):
     plat = Plataforma()
     acciones = RegistroAcciones(cfgmod.DIR_DATOS / "acciones.log",
                                 activo=cfg["registro"].get("acciones", True), privado=True)
-    registro = Registro(cfg, plat, acciones, seguro=True)
+    registro = Registro(cfg, plat, acciones, datos_dir=cfgmod.DIR_DATOS, seguro=True,
+                        guardar_config=lambda nueva: cfgmod.guardar(nueva, cfgmod.RUTA_CONFIG))
     cliente, proveedor = crear_proveedor(cfg)
     try:
         voz = Voz.crear(cfg, cfgmod.RAIZ)
     except Exception as e:  # noqa: BLE001 - la voz es opcional: nunca debe impedir arrancar
         voz = Voz(cfg, None, None, [f"No he podido preparar la voz: {e}"], cfgmod.RAIZ)
     estado = {"voz": False, "micro": True}
+    estado["avisos_voz"] = queue.SimpleQueue()
     perfil = Perfil(cfgmod.DIR_DATOS / "perfil.json")
     hablante = Hablante(cfg["salida"], MotorChatterbox(cfg["salida"], cfgmod.RAIZ), Reproductor())
     voz.bloqueo_externo = hablante.esperando    # no te escucha mientras Rem habla
@@ -575,6 +577,19 @@ def main(argv=None):
     avisos += rutinas.avisos
     cerebro = Cerebro(cfg, cliente, registro, perfil, app=AppRem(hablante), rutinas=rutinas,
                       proveedor=proveedor)
+    parar_agenda = threading.Event()
+
+    def avisar(texto):
+        print(f"\n{texto}", flush=True)
+        if not cfg["personaje"].get("silencio", False):
+            if estado.get("manoslibres"):
+                estado["avisos_voz"].put(texto)
+            else:
+                hablante.decir(texto)
+
+    agenda = threading.Thread(target=registro.agenda.vigilar, daemon=True,
+                              args=(parar_agenda, avisar, lambda t: print(t, flush=True)))
+    agenda.start()
     try:
         if cfg["memoria"]["activada"]:
             try:
@@ -584,6 +599,9 @@ def main(argv=None):
         return _consola(cfg, avisos, cerebro, cliente, registro, acciones, plat, perfil,
                         voz, hablante, estado)
     finally:
+        parar_agenda.set()
+        registro.agenda.cambio.set()
+        agenda.join(timeout=1.5)
         if cerebro.memoria is not None:
             cerebro.memoria.close()
         hablante.cerrar()
@@ -631,6 +649,12 @@ def _consola(cfg, avisos, cerebro, cliente, registro, acciones, plat, perfil, vo
                     print("No puedo activar la voz de salida; manos libres desactivado.")
                     estado["manoslibres"] = False
                     continue
+                avisos_voz = estado.get("avisos_voz")
+                if avisos_voz is not None:
+                    while not avisos_voz.empty():
+                        aviso = avisos_voz.get_nowait()
+                        if not cfg["personaje"].get("silencio", False):
+                            hablante.decir(aviso)
                 while hablante.esperando():
                     time.sleep(0.1)
             except KeyboardInterrupt:

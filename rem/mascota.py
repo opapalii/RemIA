@@ -184,6 +184,10 @@ class Mascota(QObject):
         self._paso.setEnabled(self._tray is not None)
         self._ocultar.setText('Mostrar ahora' if self._oculta.isActive() else 'Ocultar cinco minutos')
 
+    def notificar(self, texto):
+        if self._tray is not None and QSystemTrayIcon.supportsMessages():
+            self._tray.showMessage('RemIA', texto)
+
     def _activacion_bandeja(self, motivo):
         if motivo == QSystemTrayIcon.ActivationReason.DoubleClick:
             self.rem.abrirCentro(-1)

@@ -43,6 +43,11 @@ Drawer {
         visionImagen.checked = permisos.imagen
         herramientas = rem.opcionesHerramientas ? rem.opcionesHerramientas() : ({})
         carpetasTools.text = herramientas.carpetas || ""
+        accionesActivas.checked = herramientas.acciones_activas !== false
+        appsAutorizadas.text = herramientas.aplicaciones_autorizadas || ""
+        aliasApps.text = herramientas.alias_aplicaciones || ""
+        aliasCarpetas.text = herramientas.alias_carpetas || ""
+        escritorio.cargar()
         consultas = rem.opcionesConsultas ? rem.opcionesConsultas() : ({})
         accesoInternet.checked = consultas.internet || false
         ciudadConsulta.text = consultas.ciudad || ""
@@ -503,6 +508,14 @@ Drawer {
                             ajustes.consultas = Object.assign({}, ajustes.consultas, {historial: actuales.historial})
                         }
                     }
+                    Encabezado { text: "Asistente de escritorio" }
+                    CheckBox { id: accionesActivas; text: "Activar acciones de escritorio" }
+                    EscritorioSettings {
+                        id: escritorio
+                        Layout.fillWidth: true
+                        rem: ajustes.rem
+                        onOrdenEnviada: ajustes.close()
+                    }
                     Encabezado { text: "Permisos por herramienta" }
                     Ayuda { text: "RemIA pide confirmación antes de cambiar algo en Windows." }
                     Repeater {
@@ -523,6 +536,33 @@ Drawer {
                         Layout.minimumHeight: 64
                         Accessible.name: "Carpetas autorizadas"
                         placeholderText: "Escribe una ruta local"
+                        wrapMode: Text.WrapAnywhere
+                        selectByMouse: true
+                    }
+                    Encabezado { text: "Aplicaciones autorizadas" }
+                    Ayuda { text: "Añade un nombre exacto por línea, tal como aparece en el catálogo." }
+                    TextArea {
+                        id: appsAutorizadas
+                        Layout.fillWidth: true
+                        Accessible.name: "Aplicaciones autorizadas"
+                        wrapMode: Text.WrapAnywhere
+                        selectByMouse: true
+                    }
+                    Encabezado { text: "Alias de aplicaciones y carpetas" }
+                    Ayuda { text: "Escribe un alias = destino por línea. Para carpetas, usa una ruta autorizada." }
+                    TextArea {
+                        id: aliasApps
+                        Layout.fillWidth: true
+                        Accessible.name: "Alias de aplicaciones"
+                        placeholderText: "Código = Visual Studio Code"
+                        wrapMode: Text.WrapAnywhere
+                        selectByMouse: true
+                    }
+                    TextArea {
+                        id: aliasCarpetas
+                        Layout.fillWidth: true
+                        Accessible.name: "Alias de carpetas"
+                        placeholderText: "Proyectos = C:/Proyectos"
                         wrapMode: Text.WrapAnywhere
                         selectByMouse: true
                     }
@@ -575,7 +615,9 @@ Drawer {
                     }
                     ajustes.resultado = rem.guardarHerramientas(permisos, carpetasTools.text, {
                         permisos: permisosLectura, internet: accesoInternet.checked, ciudad: ciudadConsulta.text,
-                        searxng: proveedorWeb.text, solicitudes_minuto: limiteConsulta.value
+                        searxng: proveedorWeb.text, solicitudes_minuto: limiteConsulta.value,
+                        acciones_activas: accionesActivas.checked, aplicaciones_autorizadas: appsAutorizadas.text,
+                        alias_aplicaciones: aliasApps.text, alias_carpetas: aliasCarpetas.text
                     })
                     if (!ajustes.resultado.length)
                         ajustes.close()

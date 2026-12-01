@@ -28,13 +28,14 @@ from .expresion import Expresion, PREDETERMINADA as AJUSTES_EXPRESION
 from .galeria import Galeria
 from .gaming import Gaming, atajo, perfiles_validos
 from .habla import Hablante, MotorChatterbox, Reproductor
-from .herramientas import Registro
+from .herramientas import Registro, consulta_local
 from .live2d import preparar, web_disponible
 from .memoria import SQLiteMemoryService
 from .ollama import Cancelacion
 from .perfil import Perfil
 from .plataforma import Plataforma
-from .rutinas import Almacen
+from .rutinas import Almacen, PASOS, Rutina, describir_paso
+from .texto import limpiar_consulta, normalizar, sin_acentos
 from .rendimiento import Rendimiento
 from .visual import Conversacion, Envolvente
 from .vision import capturar, host_local, solicitud
@@ -55,6 +56,7 @@ class Senales(QObject):
     metricas = Signal(object)
     reconocimiento = Signal(float)
     consulta = Signal(object)
+    agenda = Signal(str, bool)
 
 
 class Ventana(QObject):
@@ -113,7 +115,8 @@ class Ventana(QObject):
         plataforma = Plataforma()
         acciones = RegistroAcciones(config.DIR_DATOS / 'acciones.log',
                                     activo=self.cfg['registro'].get('acciones', True), privado=True)
-        self.registro = Registro(self.cfg, plataforma, acciones, seguro=True)
+        self.registro = Registro(self.cfg, plataforma, acciones, datos_dir=config.DIR_DATOS, seguro=True,
+                                 guardar_config=lambda nueva: config.guardar(nueva, config.RUTA_CONFIG))
         self.hablante = Hablante(self.cfg['salida'], MotorChatterbox(self.cfg['salida'], config.RAIZ), Reproductor())
         try:
             self.voz = Voz.crear(self.cfg, config.RAIZ)
@@ -150,6 +153,9 @@ class Ventana(QObject):
         self.s.texto.connect(self.agregar_texto)
         self.s.estado.connect(self.mostrar_estado)
         self.s.consulta.connect(self._mostrar_consulta)
+        self.s.agenda.connect(self._aviso_agenda)
+        self._parar_agenda = threading.Event()
+        self._voz_agenda = []
         self.s.fin.connect(self.terminar)
         self.s.escuchado.connect(self.recibir_voz)
         self.s.conexion.connect(self.mostrar_conexion)
@@ -180,6 +186,9 @@ class Ventana(QObject):
         if self.cfg['salida'].get('activada') and not os.environ.get('REMIA_MODO_SEGURO'):
             self.hablante.activar(precargar=self.cfg['salida']['precargar']
                                   and self._rendimiento.politica.nombre == 'Equilibrado')
+        threading.Thread(target=self.registro.agenda.vigilar, daemon=True, args=(
+            self._parar_agenda, lambda t: self.s.agenda.emit(t, True),
+            lambda t: self.s.agenda.emit(t, False))).start()
 
     def _iniciar_gaming_si_disponible(self):
         if not os.environ.get('REMIA_MODO_SEGURO'):
@@ -421,7 +430,83 @@ class Ventana(QObject):
                          for nombre in self.registro.nombres()],
             'carpetas': '\n'.join(p for p in self.cfg['herramientas']['carpetas_permitidas'] if isinstance(p, str)),
             'historial': '\n'.join(self.registro.acciones.resumen()),
+            'acciones_activas': self.cfg['herramientas'].get('acciones_activas', True),
+            'alias_aplicaciones': '\n'.join(f'{a} = {v}' for a, v in self.cfg['herramientas']['alias_aplicaciones'].items()),
+            'alias_carpetas': '\n'.join(f'{a} = {v}' for a, v in self.cfg['herramientas']['alias_carpetas'].items()),
+            'aplicaciones_autorizadas': '\n'.join(v for v in self.cfg['herramientas']['aplicaciones_autorizadas']
+                                                   if isinstance(v, str)),
         }
+
+    @Slot(result='QVariantList')
+    def opcionesRutinas(self):
+        return [dict(nombre=r.nombre, frase=r.frases[0], ordenes=r.descripcion,
+                     resumen=' · '.join(map(describir_paso, r.pasos)))
+                for r in self.cerebro.rutinas.rutinas.values()]
+
+    @Slot(str, str, str, str, result=str)
+    def guardarRutina(self, nombre, frase, ordenes, anterior):
+        if self.ocupada or not self.cfg['herramientas'].get('acciones_activas', True):
+            return 'Las acciones están desactivadas o hay un turno abierto.'
+        nombre, frase = nombre.strip(), frase.strip()
+        if not nombre or not frase or not all(len(t) <= 80 and t.isprintable() for t in (nombre, frase)):
+            return 'Indica un nombre y una frase de hasta 80 caracteres.'
+        guardadas = self.cerebro.rutinas.rutinas
+        anterior = anterior or nombre
+        if any(normalizar(nombre) == normalizar(r.nombre) or any(normalizar(frase) == normalizar(f) for f in r.frases)
+               for r in guardadas.values() if r.nombre != anterior):
+            return 'Ya existe una rutina con ese nombre o esa frase.'
+        lineas = [linea.strip() for linea in ordenes.splitlines() if linea.strip()]
+        pasos = []
+        for linea in lineas:
+            pasos.extend(self.registro.ordenes_directas(linea) or [(None, {})])
+        if not pasos and anterior in guardadas:
+            definidos = guardadas[anterior].pasos
+        elif not 1 <= len(pasos) <= 8 or any(h not in PASOS or consulta_local(h, a)
+                                             or not self.registro.validar_paso(h, a) for h, a in pasos):
+            return 'Indica entre una y ocho acciones compatibles.'
+        else:
+            definidos = [dict(herramienta=h, argumentos=a) for h, a in pasos]
+        try:
+            self.cerebro.rutinas.guardar(Rutina(nombre, [frase], definidos,
+                                               descripcion='\n'.join(lineas)), anterior)
+        except OSError:
+            return 'No se pudo guardar la rutina.'
+        return ''
+
+    @Slot(str, result=str)
+    def borrarRutina(self, nombre):
+        if self.ocupada or not self.cfg['herramientas'].get('acciones_activas', True):
+            return 'Las acciones están desactivadas o hay un turno abierto.'
+        try:
+            if self.cerebro.rutinas.borrar(nombre):
+                return ''
+        except OSError:
+            return 'No se pudo borrar la rutina.'
+        return 'No encuentro esa rutina.'
+
+    @Slot(str, bool)
+    def _aviso_agenda(self, texto, hablar):
+        if self.cerrando:
+            return
+        self.chat.agregar('Aviso', texto)
+        if self.cfg['personaje'].get('silencio', False):
+            return
+        if not self.ocupada:
+            self.mostrar_estado(texto, 'aviso')
+        if self.mascota:
+            self.mascota.notificar(texto)
+        if hablar and self.hablante.estado in ('lista', 'cargando'):
+            self._voz_agenda.append(texto)
+            self._leer_agenda()
+
+    def _leer_agenda(self):
+        if self.ocupada or self.hablante.esperando():
+            return
+        avisos, self._voz_agenda = self._voz_agenda, []
+        if not self.cfg['personaje'].get('silencio', False):
+            for aviso in avisos:
+                expresion = Expresion(self.cfg['expresion'], aviso, self.cfg['mascota']['modo'])
+                self.hablante.decir(aviso, expresion.interpretar(aviso))
 
     @Slot(result='QVariantMap')
     def opcionesConsultas(self):
@@ -473,6 +558,27 @@ class Ventana(QObject):
                         permisos={n: permisos[n] for n in self.registro.nombres() if type(permisos.get(n)) is bool})
         cambios = dict(herramientas=opciones)
         if consultas is not None:
+            if type(consultas.get('acciones_activas')) is bool:
+                opciones['acciones_activas'] = consultas['acciones_activas']
+            if 'aplicaciones_autorizadas' in consultas:
+                nombres = list(dict.fromkeys(l.strip() for l in str(consultas['aplicaciones_autorizadas']).splitlines()
+                                             if l.strip()))
+                if len(nombres) > 100 or any(len(n) > 80 or not n.isprintable() for n in nombres):
+                    return 'Puedes autorizar hasta 100 nombres de aplicaciones, uno por línea.'
+                opciones['aplicaciones_autorizadas'] = nombres
+            for campo, normalizar_alias in (('alias_aplicaciones', limpiar_consulta), ('alias_carpetas', sin_acentos)):
+                if campo not in consultas:
+                    continue
+                alias = {}
+                for linea in str(consultas[campo]).splitlines():
+                    if not linea.strip():
+                        continue
+                    clave, _, valor = linea.partition('=')
+                    clave, valor = normalizar_alias(clave.strip()), valor.strip()
+                    if not clave or clave in alias or not valor or len(clave) > 80 or len(valor) > 260 or not valor.isprintable():
+                        return 'Escribe cada alias una sola vez, en una línea con formato alias = destino.'
+                    alias[clave] = valor
+                opciones[campo] = alias
             ciudad = str(consultas.get('ciudad', '')).strip()
             searxng = str(consultas.get('searxng', '')).strip()
             limite = consultas.get('solicitudes_minuto')
@@ -826,6 +932,7 @@ class Ventana(QObject):
         return True
 
     def iniciar_turno(self, texto):
+        rendimiento_anterior = self.cfg['rendimiento']['perfil']
         self._mostrar_consulta(None)
         propuesta = self.iniciativa.ultima if time.monotonic() <= self._propuesta_hasta else ''
         self.descartarPropuesta()
@@ -946,6 +1053,8 @@ class Ventana(QObject):
             finally:
                 self.s.fin.emit(error)
 
+        self._perfil_antes_del_turno = rendimiento_anterior
+
         if vision:
             pantalla = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
             area = pantalla.availableGeometry()
@@ -989,6 +1098,12 @@ class Ventana(QObject):
             self.consultaCambiada.emit()
         self.ocupada = False
         self.cancelacion = None
+        if getattr(self, '_perfil_antes_del_turno', self.cfg['rendimiento']['perfil']) != self.cfg['rendimiento']['perfil']:
+            self._rendimiento.aplicar()
+            if self.cfg['rendimiento']['perfil'] == 'gaming':
+                self._reposo_gaming.start()
+        self._configurar_iniciativa()
+        self._leer_agenda()
         if error:
             self.chat.agregar('Aviso', error)
         if self.hablante.esperando():
@@ -1004,6 +1119,9 @@ class Ventana(QObject):
     @Slot()
     def comprobar_voz_pendiente(self):
         if self.hablante.esperando() or (self.manos and self.hablante.estado == 'cargando'):
+            return
+        self._leer_agenda()
+        if self.hablante.esperando():
             return
         self.espera_voz.stop()
         if self.manos:
@@ -1056,10 +1174,14 @@ class Ventana(QObject):
         self.cancelacion = None
         if texto:
             self.iniciar_turno(texto)
-        elif self.manos:
-            self.escuchar()
         else:
-            self.mostrar_estado('Lista para conversar')
+            self._leer_agenda()
+            if self.hablante.esperando():
+                self.espera_voz.start()
+            elif self.manos:
+                self.escuchar()
+            else:
+                self.mostrar_estado('Lista para conversar')
 
     @Slot(bool)
     def cambiar_manos(self, activo):
@@ -1175,6 +1297,8 @@ class Ventana(QObject):
             return False
         if not self.cerrando:
             self.cerrando = True
+            self._parar_agenda.set()
+            self.registro.agenda.cambio.set()
             self.eventos.publicar('sesion', abierta=False)
             self._iniciativa_timer.stop()
             self.descartarPropuesta()
