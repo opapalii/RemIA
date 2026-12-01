@@ -18,8 +18,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .agenda import Agenda
 from .aplicaciones import Catalogo
-from .config import DIR_DATOS
+from .config import DIR_DATOS, guardar, ruta_memoria
 from .musica import Musica
 from .plataforma import Orden
 from .texto import limpiar_consulta, sin_acentos
@@ -37,10 +38,15 @@ EXPLORADOR = {"explorador de archivos", "explorador", "gestor de archivos",
               "administrador de archivos", "archivos"}
 _NOMBRE_OK = re.compile(r"[a-z0-9_]{1,40}")
 _TURNO = ContextVar("turno_herramienta", default=(None, None))
-_SOLO_LECTURA = {"hora_actual", "buscar_archivos", "informacion_sistema", "aplicaciones_abiertas"}
+_SOLO_LECTURA = {"hora_actual", "buscar_archivos", "informacion_sistema", "aplicaciones_abiertas",
+                 "aplicaciones_instaladas", "aplicacion_activa"}
 
 
 def consulta_local(nombre, argumentos):
+    if nombre == "reproduccion_windows":
+        return isinstance(argumentos, dict) and argumentos.get("accion") == "consultar"
+    if nombre in ("recordatorios", "temporizadores", "tareas"):
+        return isinstance(argumentos, dict) and argumentos.get("operacion") == "listar"
     return nombre in _SOLO_LECTURA or (nombre == "volumen" and isinstance(argumentos, dict)
                                       and argumentos.get("accion") == "consultar")
 
@@ -58,8 +64,8 @@ def riesgo(nombre, argumentos):
 
 
 _BLOQUEADOS = re.compile(
-    r"^(?:cmd|powershell.*|pwsh|wt|windowsterminal|wscript|cscript|mshta|rundll32|regsvr32|"
-    r"runas|mmc|regedit|winget|bash|wsl|python.*|py|node|msiexec|.*setup.*|.*unins.*)$", re.I)
+    r"^(?:cmd|powershell.*|pwsh|wt|windowsterminal|conhost|wscript|cscript|mshta|rundll32|regsvr32|"
+    r"runas|mmc|regedit|winget|bash|wsl|python.*|py|node|dotnet|msbuild|msiexec|.*setup.*|.*unins.*)$", re.I)
 _PRIVADOS = re.compile(r"credencial|credential|password|passwd|contrase|secret|(?:^|[._ -])tokens?(?:$|[._ -])|"
                        r"^id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:pem|key|pfx|p12|kdbx|ppk)$", re.I)
 _APPS_WINDOWS = {"calculadora": ("Calculadora", "calc.exe"), "bloc de notas": ("Bloc de notas", "notepad.exe"),
@@ -198,11 +204,13 @@ def _con_limite(funcion, segundos, privado=False):
 
 
 class Registro:
-    def __init__(self, cfg, plat, acciones=None, reloj=None, datos_dir=None, control_musica=None, *, seguro=None):
+    def __init__(self, cfg, plat, acciones=None, reloj=None, datos_dir=None, control_musica=None, *,
+                 seguro=None, guardar_config=guardar):
         self.cfg = cfg
         self.plat = plat
         self.acciones = acciones
         self.seguro = plat.sistema == "windows" if seguro is None else seguro
+        self.guardar_config = guardar_config
         self.reloj = reloj or datetime.now
         self.avisos = []
         self.limite_busqueda_s = 5.0
@@ -211,10 +219,18 @@ class Registro:
         self._tools = {}
         self._tareas = {}
         self.apps = Catalogo(plat, cfg["herramientas"])
+        self.agenda = Agenda(ruta_memoria(cfg, datos_dir or DIR_DATOS), lambda: self.reloj().timestamp())
         self.musica = Musica(cfg.get("musica", {}), self._abrir_spotify, datos_dir or DIR_DATOS, control_musica)
         self._registrar_basicas()
         if self.seguro and plat.sistema == "windows":
             self._registrar_windows()
+        if self.seguro:
+            self._registrar_agenda()
+            self._anadir("no_molestar", "Activa o desactiva el silencio de RemIA.",
+                         {"activo": {"type": "boolean"}}, ["activo"], self._no_molestar)
+            self._anadir("perfil_avatar", "Cambia el perfil de rendimiento de RemIA.",
+                         {"perfil": {"enum": ["equilibrado", "gaming", "bajo"]}}, ["perfil"],
+                         self._perfil_avatar)
         self._registrar_tareas()
 
     @property
@@ -236,8 +252,37 @@ class Registro:
     def nombres(self):
         return list(self._tools)
 
+    def validar_paso(self, nombre, argumentos):
+        herramienta = self._tools.get(nombre)
+        if herramienta is None:
+            return False
+        return validar(argumentos, herramienta["esquema"])[0]
+
+    def _no_molestar(self, a):
+        personaje = dict(self.cfg["personaje"], silencio=a["activo"])
+        self.guardar_config(dict(self.cfg, personaje=personaje))
+        self.cfg["personaje"] = personaje
+        return Resultado(True, "Modo no molestar de RemIA " + ("activado." if a["activo"] else "desactivado."), True)
+
+    def _perfil_avatar(self, a):
+        rendimiento = dict(self.cfg["rendimiento"], perfil=a["perfil"])
+        self.guardar_config(dict(self.cfg, rendimiento=rendimiento))
+        self.cfg["rendimiento"] = rendimiento
+        return Resultado(True, f"Perfil de rendimiento cambiado a {a['perfil'].replace('_', ' ')}.", True)
+
     def esquemas_consulta(self):
         return [e for e in self.esquemas() if consulta_local(e["function"]["name"], {})]
+
+    def ordenes_directas(self, texto):
+        if not self.seguro or len(texto) > 1600:
+            return []
+        partes = re.split(r"\s+(?:y\s+luego|y\s+después|y|luego|después)\s+(?=(?:abre|cierra|minimiza|maximiza|restaura|"
+                          r"baja|sube|pon|fija|ajusta|silencia|pausa|reanuda|activa|desactiva|"
+                          r"reproduce|siguiente|crea|completa|cancela)\b)", texto.strip(), flags=re.I)
+        if len(partes) > 8:
+            return []
+        ordenes = [self.orden_directa(p) for p in partes]
+        return ordenes if all(ordenes) else []
 
     def esquemas(self):
         """Lista de herramientas en el formato que entiende Ollama."""
@@ -254,14 +299,20 @@ class Registro:
         self._anadir("aplicaciones_abiertas", "Enumera aplicaciones con ventanas abiertas, con autorización.",
                      {}, [], self._aplicaciones_abiertas)
         self._anadir("gestionar_ventana", "Minimiza, maximiza o restaura una ventana por título o aplicación exactos.",
-                     {"accion": opciones("minimizar", "maximizar", "restaurar"),
+                     {"accion": opciones("minimizar", "maximizar", "restaurar", "cerrar"),
                       "objetivo": {"type": "string", "maxLength": 256}},
                      ["accion", "objetivo"], self._gestionar_ventana)
         self._anadir("volumen", "Consulta o cambia el volumen maestro de Windows, de 0 a 100.",
-                     {"accion": opciones("consultar", "fijar", "silenciar", "activar"),
+                     {"accion": opciones("consultar", "fijar", "silenciar", "activar", "subir", "bajar"),
                       "nivel": {"type": "integer", "minimum": 0, "maximum": 100}}, ["accion"], self._volumen)
         self._anadir("control_multimedia", "Envía una tecla multimedia de Windows al reproductor actual.",
                      {"accion": opciones("alternar", "siguiente", "anterior")}, ["accion"], self._multimedia)
+        self._anadir("reproduccion_windows", "Controla y verifica la sesión multimedia actual de Windows.",
+                     {"accion": opciones("consultar", "reproducir", "pausar", "siguiente", "anterior")},
+                     ["accion"], self._reproduccion)
+        self._anadir("aplicacion_activa", "Identifica la aplicación con foco.", {}, [], self._aplicacion_activa)
+        self._anadir("aplicaciones_instaladas", "Muestra aplicaciones del catálogo local.", {}, [],
+                     self._aplicaciones_instaladas)
 
     def _registrar_basicas(self):
         for n, v in self._h.get("aplicaciones", {}).items():
@@ -291,6 +342,85 @@ class Registro:
         self._anadir("control_musica", "Controla Spotify: pausar, continuar, siguiente o anterior.",
                      {"accion": {"type": "string", "enum": ["pausar", "continuar", "siguiente", "anterior"]}},
                      ["accion"], self._control_musica)
+
+    def _registrar_agenda(self):
+        for nombre, tipo, operaciones, extra in (
+            ("tareas", "tarea", ["crear", "editar", "listar", "completar", "eliminar"], {
+                "cuando": {"maxLength": 40}, "zona": {"maxLength": 80},
+                "prioridad": {"enum": ["baja", "normal", "alta"]}, "proyecto": {"maxLength": 80},
+            }),
+            ("recordatorios", "recordatorio", ["crear", "editar", "listar", "cancelar"], {
+                "cuando": {"maxLength": 40}, "zona": {"maxLength": 80},
+                "segundos": {"type": "integer", "minimum": 1, "maximum": 604800},
+                "repetir": {"type": "integer", "minimum": 0, "maximum": 365},
+            }),
+            ("temporizadores", "temporizador", ["crear", "editar", "listar", "cancelar"], {
+                "segundos": {"type": "integer", "minimum": 1, "maximum": 604800},
+            }),
+        ):
+            props = {"operacion": {"enum": operaciones}, "texto": {"maxLength": 200},
+                     "id": {"type": "integer", "minimum": 1, "maximum": 2**63 - 1}, **extra}
+            self._anadir(nombre, f"Gestiona {nombre} en la agenda local.", props, ["operacion"],
+                         lambda a, n=nombre, t=tipo: self._cambiar_agenda(n, t, a))
+
+    def _cambiar_agenda(self, nombre, tipo, a):
+        try:
+            dato = self.agenda.cambiar(tipo, a, lambda: self._vigente(nombre))
+        except ValueError as e:
+            return Resultado(False, str(e))
+        if a["operacion"] == "listar":
+            lineas = []
+            for f in dato:
+                vence = f["vence"]
+                fecha = f" · {datetime.fromtimestamp(vence):%d/%m/%Y %H:%M:%S}" if vence is not None else ""
+                detalle = f" · prioridad {f['prioridad']}" if tipo == "tarea" else ""
+                proyecto = f" · {f['proyecto']}" if f["proyecto"] else ""
+                lineas.append(f"{f['id']}. {f['texto']}{fecha}{detalle}{proyecto}")
+            msg = "\n".join(lineas) or f"No hay {nombre} pendientes."
+            return Resultado(True, msg, True, {"entradas": dato})
+        verbo = dict(crear="guardado", editar="actualizado", cancelar="cancelado",
+                     completar="completado", eliminar="eliminado")[a["operacion"]]
+        msg = f"{tipo.capitalize()} {dato} {verbo if tipo != 'tarea' else verbo[:-1] + 'a'}."
+        if tipo != "tarea" and a["operacion"] == "crear":
+            msg += " Si RemIA está cerrada o el equipo apagado, el aviso se recuperará al volver a abrirla."
+        return Resultado(True, msg, True, {"id": dato})
+
+    @staticmethod
+    def _orden_agenda(t):
+        if m := re.fullmatch(r"(?:lista|muestra|consulta) (?:los |las )?(recordatorios|temporizadores|tareas)(?: pendientes)?", t, re.I):
+            return m[1].casefold(), {"operacion": "listar"}
+        if m := re.fullmatch(r"(cancela|completa|elimina) (?:el |la )?(recordatorio|temporizador|tarea) #?(\d{1,18})", t, re.I):
+            op = {"cancela": "cancelar", "completa": "completar", "elimina": "eliminar"}[m[1].casefold()]
+            return m[2].casefold() + "s", {"operacion": op, "id": int(m[3])}
+        if m := re.fullmatch(r"(?:edita|cambia) (?:el |la )?(recordatorio|temporizador|tarea) #?(\d{1,18})[: ]+(.{1,360})", t, re.I):
+            nombre = m[1].casefold() + "s"
+            campos = {}
+            for campo in re.split(r"\s*;\s*", m[3]):
+                clave, separador, dato = campo.partition("=")
+                clave, dato = clave.strip().casefold(), dato.strip()
+                if separador != "=" or clave in campos or not dato:
+                    return nombre, {"operacion": "editar", "id": int(m[2]), "invalido": True}
+                campos[clave] = dato
+            return nombre, dict(campos, operacion="editar", id=int(m[2]))
+        if m := re.fullmatch(r"(?:crea|pon|inicia) (?:un )?temporizador (?:de |en )?(\d{1,7}) (segundos?|minutos?|horas?)(?: para (.{1,200}))?", t, re.I):
+            escala = {"s": 1, "m": 60, "h": 3600}[m[2][0].casefold()]
+            return "temporizadores", {"operacion": "crear", "segundos": int(m[1]) * escala,
+                                      "texto": m[3] or "Temporizador"}
+        if m := re.fullmatch(r"recu[eé]rdame (.{1,200}?) en (\d{1,7}) (segundos?|minutos?|horas?)", t, re.I):
+            escala = {"s": 1, "m": 60, "h": 3600}[m[3][0].casefold()]
+            return "recordatorios", {"operacion": "crear", "texto": m[1], "segundos": int(m[2]) * escala}
+        if m := re.fullmatch(r"(?:recuérdame|recuerdame) (.{1,200}?) ((?:hoy |mañana |pasado mañana |\d{4}-\d{2}-\d{2}[T ]).+?)"
+                             r"(?: zona ([\w/+-]{1,80}))?(?: (cada día|cada semana))?", t, re.I):
+            argumentos = {"operacion": "crear", "texto": m[1], "cuando": m[2],
+                          "repetir": {"cada día": 1, "cada semana": 7}.get((m[4] or "").casefold(), 0)}
+            if m[3]:
+                argumentos["zona"] = m[3]
+            return "recordatorios", argumentos
+        if m := re.fullmatch(r"(?:crea|añade|agrega) (?:una )?tarea[: ]+(.{1,200}?)"
+                             r"(?: ; proyecto (.{1,80}?))?(?: ; prioridad (alta|normal|baja))?(?: ; (?:para )?(.{1,40}))?", t, re.I):
+            return "tareas", {k: v for k, v in zip(("operacion", "texto", "proyecto", "prioridad", "cuando"),
+                                                   ("crear", *m.groups())) if v is not None}
+        return None
 
     def _registrar_tareas(self):
         for nombre, t in (self._h.get("tareas") or {}).items():
@@ -330,12 +460,15 @@ class Registro:
                 return f"¿Abrir {a['destino'][0]}?"
             if nombre == "gestionar_ventana":
                 v = a["ventana"]
-                return f"¿{a['accion'].capitalize()} la ventana «{v['titulo']}» ({v['aplicacion']})?"
+                pregunta = f"¿{a['accion'].capitalize()} la ventana «{v['titulo']}» ({v['aplicacion']})?"
+                return pregunta + (" Comprueba si hay cambios sin guardar." if a["accion"] == "cerrar" else "")
             if nombre == "abrir_url":
                 return f"¿Abrir esta dirección en el navegador?\n{a['url']}"
             if nombre == "volumen":
                 if a["accion"] == "fijar":
                     return f"¿Cambiar el volumen de Windows al {a['nivel']} %?"
+                if a["accion"] in ("subir", "bajar"):
+                    return f"¿{a['accion'].capitalize()} el volumen de Windows 10 puntos?"
                 return "¿Silenciar Windows?" if a["accion"] == "silenciar" else "¿Reactivar el sonido de Windows?"
             if nombre == "ejecutar_tarea":
                 return f"¿Iniciar la tarea «{a['nombre']}»? Podrás confirmar cada acción por separado."
@@ -352,17 +485,39 @@ class Registro:
         if not self.seguro:
             return None
         t = texto.strip().lstrip("¿¡").strip()
+        t = re.sub(r"(?:,? por favor)[.!?]*$", "", t, flags=re.I)
         if re.fullmatch(r"(?:abre|abrir) https?://\S+", t, re.I):
             return "abrir_url", {"url": t.split(maxsplit=1)[1]}
         t = t.rstrip(".!?").rstrip()
+        if m := re.fullmatch(r"(?:abre|abrir) ((?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?)", t, re.I):
+            if not m[1].casefold().endswith((".exe", ".lnk", ".cmd", ".bat", ".ps1", ".msi")):
+                return "abrir_url", {"url": m[1]}
+        if agenda := self._orden_agenda(t):
+            return agenda
+        n = sin_acentos(t)
+        if m := re.fullmatch(r"ejecuta (?:la )?tarea ([a-z0-9_]{1,40})", n):
+            if m[1] in self._tareas:
+                return "ejecutar_tarea", {"nombre": m[1]}
+        if m := re.fullmatch(r"(activa|desactiva) (?:el modo )?no molestar", n):
+            return "no_molestar", {"activo": m[1] == "activa"}
+        if m := re.fullmatch(r"(?:activa|pon) (?:el )?perfil (equilibrado|gaming|bajo consumo)", n):
+            return "perfil_avatar", {"perfil": m[1].split()[0]}
         if m := re.fullmatch(r"(?:busca|buscar) (?:el )?archivo (.{1,100}?)(?: en (documentos|descargas|escritorio|imágenes|música|vídeos))?", t, re.I):
             return "buscar_archivos", dict(texto=m[1], **({"carpeta": m[2]} if m[2] else {}))
-        if m := re.fullmatch(r"(?:abre|abrir) (?:la |el )?([\w -]{1,40})", t, re.I):
-            if limpiar_consulta(m[1]) in _APPS_WINDOWS.keys() | EXPLORADOR | {"brave", "steam", "spotify", "discord"}:
-                return "abrir_aplicacion", {"nombre": m[1]}
+        if m := re.fullmatch(r"(?:abre|abrir) (?:mi |la )?carpeta(?: de)? (.{1,260})", t, re.I):
+            return "abrir_carpeta", {"carpeta": m[1]}
+        if m := re.fullmatch(r"(?:abre|abrir) (?:(?:mis|mi|las|los|el) )?([\w-]{1,40})", t, re.I):
+            carpeta = sin_acentos(m[1])
+            if carpeta in ALIAS or carpeta in self._h.get("alias_carpetas", {}):
+                return "abrir_carpeta", {"carpeta": m[1]}
+        if m := re.fullmatch(r"(?:abre|abrir) (?:la |el )?([\w. +()-]{1,80})", t, re.I):
+            return "abrir_aplicacion", {"nombre": m[1]}
         if self.plat.sistema != "windows":
             return None
-        n = sin_acentos(t)
+        if n in {"aplicacion activa", "que aplicacion esta activa", "que ventana esta activa"}:
+            return "aplicacion_activa", {}
+        if n in {"aplicaciones instaladas", "lista las aplicaciones instaladas", "muestra las aplicaciones instaladas"}:
+            return "aplicaciones_instaladas", {}
         if n in {"informacion del sistema", "estado del hardware", "informacion de mi equipo",
                  "rendimiento del equipo", "recursos del equipo", "rendimiento del sistema",
                  "temperaturas del equipo", "cuanta ram tengo", "espacio en disco"}:
@@ -372,14 +527,29 @@ class Registro:
             return "aplicaciones_abiertas", {}
         if n in {"que volumen tengo", "volumen actual", "cual es el volumen", "consulta el volumen"}:
             return "volumen", {"accion": "consultar"}
-        if m := re.fullmatch(r"(?:pon|fija|ajusta) (?:el )?volumen (?:de windows )?(?:al? )?(\d{1,3})(?:\s*(?:%|por ciento))?", n):
+        if m := re.fullmatch(r"(?:pon|fija|ajusta|sube|baja) (?:el )?volumen (?:de windows )?(?:al? )?(\d{1,3})(?:\s*(?:%|por ciento))?", n):
             return "volumen", {"accion": "fijar", "nivel": int(m[1])}
+        if m := re.fullmatch(r"(sube|baja) (?:el )?volumen", n):
+            return "volumen", {"accion": "subir" if m[1] == "sube" else "bajar"}
         if n in {"silencia windows", "silencia el volumen", "activa el sonido de windows", "reactiva el sonido"}:
             return "volumen", {"accion": "silenciar" if n.startswith("silencia") else "activar"}
-        if m := re.fullmatch(r"(minimiza|maximiza|restaura) (?:la )?ventana (?:de )?(.{1,256})", t, re.I):
+        if m := re.fullmatch(r"(minimiza|maximiza|restaura|cierra) (?:la )?ventana (?:de )?(.{1,256})", t, re.I):
+            if m[1].casefold() == "cierra":
+                return "gestionar_ventana", {"accion": "cerrar", "objetivo": m[2].strip(' «»"')}
             return "gestionar_ventana", {"accion": m[1].lower() + "r", "objetivo": m[2].strip(' «»"')}
-        if n in {"pausa o reanuda la reproduccion", "alterna la reproduccion", "siguiente pista", "pista anterior"}:
-            return "control_multimedia", {"accion": {"siguiente pista": "siguiente", "pista anterior": "anterior"}.get(n, "alternar")}
+        if m := re.fullmatch(r"cierra ([\w. +()-]{1,80})", t, re.I):
+            return "gestionar_ventana", {"accion": "cerrar", "objetivo": m[1]}
+        if n in {"pausa o reanuda la reproduccion", "alterna la reproduccion"}:
+            return "control_multimedia", {"accion": "alternar"}
+        for accion, frases in {
+            "reproducir": {"reproduce", "reanuda", "reanuda la reproduccion", "continua la reproduccion"},
+            "pausar": {"pausa", "pausa la reproduccion"},
+            "siguiente": {"siguiente cancion", "siguiente pista"},
+            "anterior": {"cancion anterior", "pista anterior"},
+            "consultar": {"que esta sonando", "que suena", "reproduccion actual"},
+        }.items():
+            if n in frases:
+                return "reproduccion_windows", {"accion": accion}
         return None
 
     def _fin(self, nombre, argumentos, res):
@@ -536,9 +706,12 @@ class Registro:
     def _resolver_carpeta(self, texto, abrir=False):
         """Devuelve (Path | None, error). Acepta alias (descargas...) o una ruta permitida."""
         t = texto.strip()
+        alias_personal = self._h.get("alias_carpetas", {}).get(sin_acentos(t))
+        if isinstance(alias_personal, str):
+            t = alias_personal
         carpetas = self.plat.carpetas_usuario()
         raices = self._raices()
-        if abrir and self.seguro and not self._h.get("carpetas_permitidas"):
+        if abrir and self.seguro and not alias_personal and not self._h.get("carpetas_permitidas"):
             raices = [p for p in carpetas.values() if self.raiz_valida(p)]
         if any(c in t for c in "/\\:") or t.startswith("~"):
             p = Path(t).expanduser()
@@ -555,6 +728,8 @@ class Registro:
 
     # ---------------------------------------------------------- herramientas
     def _destino_aplicacion(self, consulta):
+        clave = limpiar_consulta(consulta)
+        consulta = self._h.get("alias_aplicaciones", {}).get(clave, consulta)
         clave = limpiar_consulta(consulta)
         if clave in EXPLORADOR:
             return "el Explorador de archivos", None, ()
@@ -578,11 +753,22 @@ class Registro:
         if r.entrada is None:
             return Resultado(False, r.motivo, directo=r.motivo)
         e = r.entrada
+        if clave != limpiar_consulta(e.nombre) and not any(clave == limpiar_consulta(a) for a in e.alias):
+            msg = "Indica el nombre exacto de la aplicación o un alias autorizado."
+            return Resultado(False, msg, directo=msg)
         if self.plat.sistema == "windows":
             orden = e.orden
             destino = orden.startfile or ""
             appid = destino.removeprefix("shell:AppsFolder\\")
             reconocido = (appid != destino and _PAQUETES.fullmatch(appid)) or destino == "steam://open/main"
+            permitidas = {limpiar_consulta(n) for n in self._h.get("aplicaciones_autorizadas", [])
+                          if isinstance(n, str)}
+            nombre_exacto = limpiar_consulta(e.nombre)
+            if (appid != destino and clave == nombre_exacto and nombre_exacto in permitidas
+                    and re.fullmatch(r"[a-z0-9][a-z0-9_.!{}-]{0,255}", appid, re.I)
+                    and not _BLOQUEADOS.fullmatch(nombre_exacto.replace(" ", ""))
+                    and not any(_BLOQUEADOS.fullmatch(p) for p in re.split(r"[.!]", appid))):
+                reconocido = True
             if orden.comando and len(orden.comando) == 1:
                 p = Path(orden.comando[0]).resolve()
                 reconocido = (p.is_file() and p.suffix.lower() == ".exe"
@@ -750,17 +936,50 @@ class Registro:
         ok, verificado, msg = windows.cambiar_ventana(a["ventana"], a["accion"])
         return Resultado(ok, msg, verificado, {"accion": a["accion"], "titulo": a["ventana"]["titulo"]}, directo=msg)
 
+    def _aplicacion_activa(self, a):
+        hwnd = windows.ventana_activa()
+        v = next((v for v in windows.ventanas() if v["id"] == hwnd), None)
+        if not v:
+            return Resultado(False, "No identifico una aplicación compatible en primer plano.")
+        return Resultado(True, f"La aplicación activa es {v['aplicacion']}.", True)
+
+    def _aplicaciones_instaladas(self, a):
+        nombres = sorted({e.nombre for e in self.apps.entradas()}, key=str.casefold)
+        msg = ", ".join(nombres[:30]) or "No se encontraron aplicaciones."
+        if len(nombres) > 30:
+            msg += f" y {len(nombres) - 30} más"
+        return Resultado(True, msg, True, {"aplicaciones": nombres})
+
     def _volumen(self, a):
-        d = windows.volumen(a["accion"], a.get("nivel"))
+        accion, nivel = a["accion"], a.get("nivel")
+        if accion in ("subir", "bajar"):
+            valor = windows.volumen("consultar")["nivel"]
+            accion, nivel = "fijar", max(0, min(100, valor + (10 if accion == "subir" else -10)))
+            if not self._vigente("volumen"):
+                return Resultado(False, "Acción cancelada.")
+        d = windows.volumen(accion, nivel)
         msg = f"El volumen de Windows está al {d['nivel']} %" + (" y está silenciado." if d["silenciado"] else ".")
-        ver = (d["nivel"] == a["nivel"] if a["accion"] == "fijar"
-               else d["silenciado"] == (a["accion"] == "silenciar") if a["accion"] != "consultar" else True)
-        return Resultado(True, msg, ver, d, directo=msg)
+        ver = (d["nivel"] == nivel if accion == "fijar"
+               else d["silenciado"] == (accion == "silenciar") if accion != "consultar" else True)
+        return Resultado(ver, msg, ver, d, directo=msg)
 
     def _multimedia(self, a):
         windows.multimedia(a["accion"])
         msg = "He enviado la tecla multimedia. Windows no confirmó el estado del reproductor."
         return Resultado(True, msg, False, {"accion": a["accion"]}, directo=msg)
+
+    def _reproduccion(self, a):
+        d = windows.reproduccion(a["accion"])
+        if not d.get("disponible"):
+            return Resultado(False, "Windows no muestra una sesión multimedia compatible.")
+        if not d.get("verificado"):
+            return Resultado(False, "El reproductor no confirmó el cambio.")
+        estado = {"Playing": "En reproducción", "Paused": "En pausa", "Stopped": "Detenida",
+                  "Closed": "Cerrada", "Opened": "Abierta", "Changing": "Cambiando"}.get(d.get("estado"))
+        pista = " · ".join(" ".join(v.split())[:150] for k in ("titulo", "artista")
+                           if isinstance(v := d.get(k), str) and v.strip())
+        msg = " · ".join(v for v in (estado, pista) if v) or "Windows no informa del estado ni del título."
+        return Resultado(True, msg, True, d)
 
     def _reproducir_musica(self, a):
         r = self.musica.reproducir(a["cancion"], lambda: self._vigente("reproducir_musica"))

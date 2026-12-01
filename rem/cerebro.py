@@ -588,6 +588,8 @@ class Cerebro:
         def contar(x):
             return ("hecho y comprobado" if x["ok"] and x["verificado"]
                     else "lanzado, pero NO comprobado" if x["ok"] else f"FALLÓ ({x['mensaje']})")
+        if seguro and self.cfg["herramientas"].get("acciones_activas", True) is not True:
+            return None
         prop = proponer(texto, self.resolutor)
         if prop is not None:
             if not prop.pasos:
@@ -607,9 +609,14 @@ class Cerebro:
                                               f"el usuario diga «{prop.frase}», tú harás: {'; '.join(prop.resumen)}."],
                              fallback=f"Guardado: cuando digas «{prop.frase}», {'; '.join(prop.resumen)}. {falta}".strip(),
                              anexo=falta)
-        rutina = self.rutinas.buscar(texto)
+        rutina = self.rutinas.buscar(texto, exacta=seguro)
         if rutina is not None:
-            res = ejecutar_rutina(rutina, paso)
+            res = ejecutar_rutina(rutina, paso, cancelar=cancelacion)
+            if seguro:
+                partes = [f"{i}. {x['directo'] or x['mensaje']}" for i, x in enumerate(res, 1)]
+                if cancelacion and cancelacion.cancelada:
+                    partes.append("Rutina cancelada. Los pasos pendientes no se iniciaron.")
+                return Intencion("rutina", [], fallback="\n".join(partes) or "No hubo acciones que comunicar.")
             hechos = [f"Acabas de ejecutar la rutina «{rutina.nombre}» que el usuario programó. Resultados reales: "
                       + "; ".join(f"{i}) {describir_paso(x['paso'])}: {contar(x)}" for i, x in enumerate(res, 1))
                       + ". Cuéntalo en una frase y no digas que algo salió bien si no está comprobado."]
@@ -741,12 +748,14 @@ class Cerebro:
             return {"texto": "", "acciones": [], "metricas": m, "cancelado": False, "error": None,
                     "tono": self.tono, "intencion": None}
 
+        orden_agenda = (getattr(self.registro, "seguro", False) is True
+                        and self.registro._orden_agenda(texto.strip().rstrip(".!?").rstrip()))
         respuesta_memoria = self._confirmar_borrado_total(texto)
-        if respuesta_memoria is None:
+        if respuesta_memoria is None and not orden_agenda:
             respuesta_memoria = self._guardar_recuerdo_explicito(texto, al_evento)
-        if respuesta_memoria is None:
+        if respuesta_memoria is None and not orden_agenda:
             respuesta_memoria = self._resultado_memoria(texto, al_evento)
-        if respuesta_memoria is None:
+        if respuesta_memoria is None and not orden_agenda:
             acepta_pendiente = propuesta == PROPUESTA_PENDIENTE and _CONFIRMACION_MEMORIA.match(texto)
             respuesta_memoria = self._consultar_recuerdos('¿Dónde lo dejamos?' if acepta_pendiente else texto, al_evento)
         if respuesta_memoria is not None:
@@ -762,14 +771,23 @@ class Cerebro:
             consulta = self._responder_consulta(texto, al_texto, al_evento, confirmar, cancelacion, m, t_ini)
             if consulta is not None:
                 return consulta
-        if seguro and self.modo_herramientas != "nunca" and (orden := self.registro.orden_directa(texto)):
-            res, accion = self._ejecutar_herramienta(*orden, confirmar, cancelacion, al_evento)
-            final = "" if cancelacion.cancelada else res.directo or res.mensaje
+        if seguro and self.modo_herramientas != "nunca" and (ordenes := self.registro.ordenes_directas(texto)):
+            acciones, partes = [], []
+            for nombre, argumentos in ordenes:
+                if cancelacion.cancelada:
+                    restantes = len(ordenes) - len(acciones)
+                    partes.append("Queda un paso sin iniciar." if restantes == 1
+                                  else f"Quedan {restantes} pasos sin iniciar.")
+                    break
+                res, accion = self._ejecutar_herramienta(nombre, argumentos, confirmar, cancelacion, al_evento)
+                acciones.append(accion)
+                partes.append(res.directo or res.mensaje)
+            final = " ".join(partes) if len(ordenes) > 1 or not cancelacion.cancelada else ""
             if final and al_texto:
                 al_texto(final)
             self._cerrar(m, t_ini)
             m["tono"] = self.tono
-            return {"texto": final, "acciones": [accion], "metricas": m,
+            return {"texto": final, "acciones": acciones, "metricas": m,
                     "cancelado": cancelacion.cancelada, "error": None, "tono": self.tono, "intencion": None}
 
         if self.perfil:  # «me llamo Ana»: Rem lo apunta (y te lo dice, para que puedas borrarlo)
@@ -784,6 +802,13 @@ class Cerebro:
         usar_programadas = (not self.en_juego and self.rutinas is not None
                             and (not seguro or self.modo_herramientas != "nunca"))
         intencion = self._programadas(texto, confirmar, al_evento, cancelacion) if usar_programadas else None
+        if seguro and intencion is not None:
+            final = intencion.fallback
+            if final and al_texto:
+                al_texto(final)
+            self._cerrar(m, t_ini)
+            return {"texto": final, "acciones": [], "metricas": m, "cancelado": cancelacion.cancelada,
+                    "error": None, "tono": self.tono, "intencion": intencion.tipo}
         if intencion is None:
             intencion = analizar(texto, self.app.estado_voz() if self.app else "no_instalada", nombre,
                                  acciones_app)

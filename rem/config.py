@@ -79,6 +79,9 @@ PREDETERMINADA = {
     },
     "herramientas": {
         "acciones_activas": True,
+        "alias_aplicaciones": {},
+        "alias_carpetas": {},
+        "aplicaciones_autorizadas": [],
         # En Windows, no se busca hasta que el usuario autorice carpetas explícitamente.
         "carpetas_permitidas": [],
         "permisos": {},
