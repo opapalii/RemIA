@@ -9,10 +9,15 @@ import os
 import tempfile
 from pathlib import Path
 
+from .expresion import PREDETERMINADA as EXPRESION
+
 RAIZ = Path(__file__).resolve().parent.parent
-DIR_DATOS = RAIZ / "datos"
+DIR_DATOS = Path(os.environ["REMIA_DATOS"]).resolve() if os.environ.get("REMIA_DATOS") else RAIZ / "datos"
+RAIZ_RECURSOS = (Path(os.environ["REMIA_RECURSOS"]).resolve()
+                 if os.environ.get("REMIA_RECURSOS") else RAIZ)
 RUTA_CONFIG = DIR_DATOS / "config.json"
-VERSION = 3
+VERSION = 4
+MAX_MENSAJES = 16
 
 
 def _rutas_chatterbox(sistema=None):
@@ -26,6 +31,21 @@ _CHATTERBOX_PYTHON, _CHATTERBOX_CODIGO = _rutas_chatterbox()
 
 PREDETERMINADA = {
     "version": VERSION,
+    "avatar": {"modelo": "", "runtime": "", "fps": 30},
+    "vestuario": {"modelos": [], "seleccionado": "", "automatico": False, "por_modo": {}, "horarios": []},
+    "rendimiento": {"perfil": "equilibrado"},
+    "expresion": dict(EXPRESION),
+    "personaje": {"escena": True, "escena_elegida": False, "mirada": True, "gestos": True,
+                  "iniciativa": False, "silencio": False, "reloj": False, "equipo": False,
+                  "ventana_activa": False, "reposo_windows": False, "episodios": False, "felino": True},
+    "vision": {"ventana": False, "pantalla": False, "imagen": False, "perfil": "equilibrado",
+               "resolucion": 1280, "intervalo": 15, "idioma": "es", "excluidas": "",
+               "modelo": "", "juego": False, "periodico": False},
+    "gaming": {"activado": False, "atajo": "Ctrl+Alt+F9", "perfiles": []},
+    "mascota": {"activa": True, "siempre": True, "ancho": 236, "paseo": True,
+                "posicion": [], "monitor": "", "atravesable": False,
+                "bocadillos": True, "ahorro": False, "pantalla_completa": True,
+                "modo": "normal", "frecuencia_movimiento": "normal", "frecuencia_interacciones": "normal"},
     "llm": {
         "provider": "ollama",
     },
@@ -41,9 +61,10 @@ PREDETERMINADA = {
         "pensar": False,
         "keep_alive": "30m",
         "timeout_s": 180,
+        "precargar": True,
     },
     "conversacion": {
-        "max_mensajes": 8,
+        "max_mensajes": MAX_MENSAJES,
         "max_vueltas_herramientas": 4,
         "herramientas": "auto",  # auto (solo si parece una acción) | siempre | nunca
         # Qué dice Rem tras usar una herramienta:
@@ -57,11 +78,19 @@ PREDETERMINADA = {
         "activada": False,
         "ruta": "memoria.sqlite3",
         "max_recuerdos_prompt": 5,
+        "max_tokens_prompt": 768,
+        "embeddings_python": "",
+        "embeddings_modelo": "",
         "recuperar_contexto": True,
     },
     "herramientas": {
-        # Vacío = Documentos, Descargas, Escritorio, Imágenes, Música y Vídeos del usuario.
+        "acciones_activas": True,
+        "alias_aplicaciones": {},
+        "alias_carpetas": {},
+        "aplicaciones_autorizadas": [],
+        # En Windows, no se busca hasta que el usuario autorice carpetas explícitamente.
         "carpetas_permitidas": [],
+        "permisos": {},
         # Aplicaciones que Rem puede abrir. "" = detectar solo; o una ruta/comando manual.
         "aplicaciones": {"brave": "", "steam": ""},
         # Herramientas que piden confirmación antes de ejecutarse.
@@ -75,6 +104,8 @@ PREDETERMINADA = {
             }
         },
     },
+    "consultas": {"internet": False, "ciudad": "", "searxng": "", "solicitudes_minuto": 12,
+                  "permisos": {}},
     "registro": {"acciones": True},
     "musica": {   # Spotify. La API es OPCIONAL (desde feb-2026 exige Premium al dueño de la app)
         "client_id": "",
@@ -84,6 +115,13 @@ PREDETERMINADA = {
     },
     "salida": {   # voz de Rem (Chatterbox ES-ES en un proceso aparte con su propio Python)
         "activada": False,                              # arrancar con la voz de Rem encendida
+        "precargar": True,
+        "proveedor": "kokoro",                          # kokoro | chatterbox
+        "python_kokoro": str(RAIZ_RECURSOS / ".venv" / "kokoro" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
+        "kokoro_pitch": 4.0,                            # semitonos, 0 conserva la voz original
+        "kokoro_velocidad": 1.1,                        # 1 = velocidad original
+        "kokoro_rubberband": (str(RAIZ_RECURSOS / ".venv" / "rubberband" / "rubberband-4.0.0-gpl-executable-windows" / "rubberband.exe")
+                               if os.name == "nt" else "rubberband"),
         "python": _CHATTERBOX_PYTHON,                   # Python del entorno de Chatterbox
         "codigo": _CHATTERBOX_CODIGO,                   # código de la demo oficial ES-ES
         "dispositivo": "auto",                          # auto (GPU y, si no cabe, CPU) | cuda | cpu
@@ -98,8 +136,15 @@ PREDETERMINADA = {
     "voz": {
         "microfono": "",        # "" = el predeterminado; un número o parte del nombre (mira /micros)
         "idioma": "es",
+        "stt_proveedor": "faster-whisper",  # faster-whisper | whisper.cpp
+        "faster_python": str(RAIZ_RECURSOS / ".venv" / "stt" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
+        "faster_modelo": str(RAIZ_RECURSOS / ".venv" / "stt-modelo" / "base"),
         "umbral": 0,            # 0 = automático (ruido de fondo x 3)
-        "silencio_s": 1.0,      # segundos de pausa para dar la frase por terminada
+        "silencio_s": 1.0,      # pausa máxima para dar la frase por terminada
+        "fin_adaptativo": True,
+        "atenuar_ruido": False, # atenúa los bloques bajos; desactivado por defecto
+        "palabra_activacion": "Rem",
+        "conversacion_manos_libres": True,
         "espera_voz_s": 8.0,    # máximo esperando a que empieces a hablar
         "max_s": 20.0,          # duración máxima de una frase
         "whisper": {
@@ -168,7 +213,8 @@ def _validar_llm(cfg, avisos):
 _MIGRACIONES = ((2, "conversacion", "herramientas", "siempre", "auto"),
                 (2, "ollama", "temperatura", 0.6, 0.5),
                 (2, "conversacion", "respuesta_tras_herramienta", "directa", "mixto"),
-                (3, "ollama", "temperatura", 0.5, 0.7))
+                (3, "ollama", "temperatura", 0.5, 0.7),
+                (4, "conversacion", "max_mensajes", 8, MAX_MENSAJES))
 
 
 def _migrar(extra, cfg, avisos):

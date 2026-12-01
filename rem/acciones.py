@@ -29,22 +29,29 @@ def limpiar(valor, clave=""):
 
 
 class RegistroAcciones:
-    def __init__(self, ruta, activo=True, max_bytes=1_000_000):
+    def __init__(self, ruta, activo=True, max_bytes=1_000_000, *, privado=False):
         self.ruta = Path(ruta)
         self.activo = activo
         self.max_bytes = max_bytes
+        self.privado = privado
         self._lock = threading.Lock()
 
     def anotar(self, herramienta, argumentos, resultado):
         if not self.activo:
             return
+        estado = ("comprobada" if resultado.verificado else "enviada") if resultado.ok else {
+            "Acción cancelada.": "cancelada",
+            "Permiso desactivado para esta herramienta.": "sin permiso",
+            "Las acciones de escritorio están desactivadas en Ajustes.": "sin permiso",
+        }.get(resultado.mensaje, "fallida")
         linea = json.dumps({
             "fecha": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "herramienta": herramienta,
-            "argumentos": limpiar(argumentos if isinstance(argumentos, dict) else {}),
+            "herramienta": herramienta if not self.privado or re.fullmatch(r"[a-z_]{1,40}", herramienta or "") else "desconocida",
+            "argumentos": {} if self.privado else limpiar(argumentos if isinstance(argumentos, dict) else {}),
             "ok": bool(resultado.ok),
             "comprobado": bool(resultado.verificado),
-            "mensaje": str(resultado.mensaje)[:300],
+            "mensaje": estado if self.privado else str(resultado.mensaje)[:300],
+            "estado": estado,
         }, ensure_ascii=False)
         with self._lock:
             try:
@@ -66,3 +73,18 @@ class RegistroAcciones:
         except OSError:
             return []
         return lineas[-n:]
+
+    def resumen(self, n=20):
+        ultimas = []
+        for linea in reversed(self.ultimas(n)):
+            try:
+                entrada = json.loads(linea)
+                nombre = entrada["herramienta"]
+                if not re.fullmatch(r"[a-z_]{1,40}", nombre):
+                    continue
+                fecha = datetime.fromisoformat(entrada["fecha"]).strftime("%d/%m %H:%M")
+                estado = entrada.get("estado", "registrada")
+                ultimas.append(f"{fecha}  ·  {nombre.replace('_', ' ')}  ·  {estado}")
+            except (ValueError, KeyError, TypeError):
+                continue
+        return ultimas

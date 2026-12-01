@@ -97,6 +97,7 @@ class MemoryService(Protocol):
     def buscar_recuerdos(
         self, consulta: str, *, limite: int = 5,
         categorias: Optional[Sequence[str]] = None,
+        incluir_episodios: bool = True,
     ) -> Sequence[Any]:
         ...
 

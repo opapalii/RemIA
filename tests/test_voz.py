@@ -1,8 +1,12 @@
 import contextlib
+import copy
 import io
 import json
+import math
 import os
+import random
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,15 +16,39 @@ import wave
 from pathlib import Path
 from unittest import mock
 
-from rem import cli
+from rem import cli, config
 from rem.ollama import Cancelacion
 from rem.voz import ErrorVoz
+from rem.voz.activacion import Activacion
 from rem.voz.audio import (BLOQUE_BYTES, Detector, Grabacion, GrabadoraProceso, GrabadoraSD,
-                           a_16k_mono, elegir_grabadora, escribir_wav, rms)
+                           _bucle, a_16k_mono, elegir_grabadora, escribir_wav, rms)
 from rem.voz.servicio import Escucha, Voz
+from rem.voz.eco import Eco
 from rem.voz.whisper import ReconocedorWhisper, limpiar_transcripcion
+from rem.voz.faster import ReconocedorFaster
 
 CFG = {"silencio_s": 0.5, "espera_voz_s": 5, "max_s": 10, "umbral": 0}
+
+
+class PruebasActivacion(unittest.TestCase):
+    def test_prefijo_exacto_y_ventana_de_conversacion(self):
+        reloj = mock.Mock(return_value=100)
+        activar = Activacion({}, reloj)
+        self.assertIsNone(activar.filtrar("Le dije rem."))
+        self.assertIsNone(activar.filtrar("Remolino"))
+        self.assertEqual(activar.filtrar("¡Rém, ¿qué hora es?"), "¿qué hora es?")
+        self.assertEqual(activar.filtrar("¿Y en Roma?"), "¿Y en Roma?")
+        reloj.return_value = 146
+        self.assertIsNone(activar.filtrar("¿Y en Roma?"))
+        self.assertIsNone(activar.filtrar("Premio de la semana"))
+        self.assertIsNone(activar.filtrar("Un frame de vídeo"))
+        self.assertEqual(activar.filtrar("Prem, dime la hora."), "dime la hora.")
+
+    def test_palabra_sola_abre_un_turno_si_la_conversacion_esta_desactivada(self):
+        activar = Activacion({"palabra_activacion": "Hola Ada", "conversacion_manos_libres": False}, lambda: 10)
+        self.assertEqual(activar.filtrar("Hola, Ada."), "")
+        self.assertEqual(activar.filtrar("Dime la hora"), "Dime la hora")
+        self.assertIsNone(activar.filtrar("Otra pregunta"))
 
 
 def bloque(amp, tasa=16000, canales=1):
@@ -75,6 +103,71 @@ class PruebasDetector(unittest.TestCase):
         d = self.correr([10] * 5 + [4000] * 3 + [10] * 3 + [4000] * 3 + [10] * 20, silencio_s=1.0)
         self.assertEqual(d.ultimo_voz, 14)
         self.assertEqual(self.correr([10] * 5 + [4000] * 200, max_s=1.0).estado, "max")
+
+    def test_fin_adaptativo_reserva_mas_tiempo_segun_la_frase(self):
+        casos = [
+            ([4000] * 8, 6),
+            ([4000] * 5 + [10] * 5 + [4000] * 3, 7),
+            ([4000] * 30, 10),
+        ]
+        for frase, espera in casos:
+            with self.subTest(bloques=len(frase)):
+                d = self.correr([10] * 5 + frase + [10] * 12, fin_adaptativo=True)
+                self.assertEqual((d.estado, d.n - d.ultimo_voz), ("fin", espera))
+
+    def test_prerrollo_y_atenuacion_de_ruido_sin_modificar_la_voz(self):
+        plan = [bloque(100)] * 15 + [bloque(4000)] * 8 + [bloque(100)] * 10
+        sin_filtro = _bucle(iter(plan).__next__, CFG, None, None)
+        filtrado = _bucle(iter(plan).__next__, dict(CFG, atenuar_ruido=True), None, None)
+        self.assertEqual(sin_filtro.pcm, b"".join(plan[12:26]))
+        self.assertEqual(filtrado.pcm, bloque(25) * 3 + bloque(4000) * 8 + bloque(25) * 3)
+
+    def test_cancelacion_durante_lectura_descarta_el_bloque(self):
+        cancelacion = Cancelacion()
+        estados = []
+
+        def leer():
+            cancelacion.cancelar()
+            return bloque(100)
+
+        rec = _bucle(leer, CFG, cancelacion, estados.append)
+        self.assertEqual((rec.motivo, rec.pcm, estados), ("cancelado", b"", []))
+
+    def test_eco_retrasado_y_ruido_no_abren_un_turno(self):
+        rng = random.Random(72)
+        referencia = [rng.randrange(-1000, 1000) for _ in range(600)]
+        eco = Eco()
+        eco.iniciar([x * 16 for x in referencia], 1)
+
+        def pcm(muestras):
+            return struct.pack("<1600h", *(x for x in muestras for _ in range(16)))
+
+        repetido = pcm([x // 2 for x in referencia[50:150]])
+        voz_nueva = pcm([rng.randrange(-3000, 3000) for _ in range(100)])
+        self.assertTrue(eco.coincide(repetido, rms(repetido), 1.31))
+        self.assertFalse(eco.coincide(voz_nueva, rms(voz_nueva), 1.31))
+        eco.terminar(1.16)
+        self.assertTrue(eco.coincide(repetido, rms(repetido), 1.31))
+        self.assertFalse(eco.coincide(repetido, rms(repetido), 1.6))
+
+    def test_vad_en_manos_libres_rechaza_zumbido_fuerte_y_abre_con_voz(self):
+        zumbido = struct.pack("<1600h", *(int(4800 * math.sin(i * math.tau * 50 / 16000))
+                                         for i in range(1600)))
+        plan = [bloque(30)] * 5 + [zumbido] * 8 + [bloque(4000)] * 8 + [bloque(30)] * 10
+        consumidos = iter(enumerate(plan))
+        leidos = []
+        estados = []
+
+        def leer():
+            i, pcm = next(consumidos)
+            leidos.append(i)
+            return pcm
+
+        rec = _bucle(leer, dict(CFG, espera_voz_s=None, fin_adaptativo=True), None,
+                     lambda estado: estados.append((estado, leidos[-1])),
+                     lambda pcm, nivel: False)
+        self.assertIn(("hablando", 14), estados)
+        self.assertAlmostEqual(rec.fin_voz_s, .3)
 
 
 def script_audio(pre, habla, post):
@@ -328,6 +421,22 @@ PCM = bloque(3000)
 
 
 class PruebasServicio(unittest.TestCase):
+    def test_faster_recibe_pcm_en_memoria_sin_crear_wav(self):
+        reconocedor = mock.Mock(spec=["transcribir_pcm"])
+        reconocedor.transcribir_pcm.return_value = "Hola, Rem."
+        with mock.patch("rem.voz.servicio.tempfile.mkstemp", side_effect=AssertionError("no debe crear audio")):
+            escucha = Voz(CFGV, GrabFalsa(Grabacion(PCM, "fin")), reconocedor).escuchar()
+        self.assertEqual(escucha.texto, "Hola, Rem.")
+        reconocedor.transcribir_pcm.assert_called_once_with(PCM, None)
+
+    def test_no_escucha_mientras_rem_habla(self):
+        grabadora = mock.Mock()
+        voz = Voz(CFGV, grabadora, RecFalso())
+        voz.bloqueo_externo = lambda: True
+        with self.assertRaises(ErrorVoz):
+            voz.escuchar()
+        grabadora.grabar.assert_not_called()
+
     def test_flujo_normal_y_no_se_conserva_el_audio(self):
         rec = RecFalso()
         e = Voz(CFGV, GrabFalsa(Grabacion(PCM, "fin")), rec).escuchar()
@@ -367,6 +476,52 @@ class PruebasServicio(unittest.TestCase):
 
 
 class PruebasInterfazDeVoz(unittest.TestCase):
+    def test_precargas_configurables_desactivadas(self):
+        cfg = copy.deepcopy(config.PREDETERMINADA)
+        cfg['ollama']['precargar'] = False
+        cfg['salida'].update(activada=True, precargar=False)
+        cliente, registro, cerebro = mock.Mock(), mock.Mock(avisos=[]), mock.Mock(modelo='modelo')
+        cliente.nombre_real.return_value = 'modelo'
+        hablante = mock.Mock(estado='apagada')
+        hablante.esperando.return_value = False
+        with mock.patch('builtins.input', return_value='/salir'), \
+             mock.patch('rem.cli.Sesion', return_value=mock.Mock()), mock.patch('rem.cli._precargar') as precargar, \
+             mock.patch('rem.cli._comando', return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            cli._consola(cfg, [], cerebro, cliente, registro, None, None, None,
+                         Voz(cfg, None, None), hablante, {'voz': False, 'micro': True})
+        precargar.assert_not_called()
+        hablante.activar.assert_not_called()
+
+    def test_manoslibres_se_activa_y_desactiva_solo_con_pcm(self):
+        rec = mock.Mock(spec=["transcribir_pcm"])
+        voz = Voz(CFGV, GrabFalsa(Grabacion()), rec)
+        _, _, estado, _, _ = self.ejecutar('/manoslibres on', voz)
+        self.assertTrue(estado['manoslibres'])
+        _, _, estado, _, _ = self.ejecutar('/manoslibres off', voz, estado=estado)
+        self.assertFalse(estado['manoslibres'])
+        _, _, estado, _, _ = self.ejecutar('/manoslibres on', Voz(CFGV, GrabFalsa(Grabacion()), RecFalso()))
+        self.assertNotIn('manoslibres', estado)
+
+    def test_manoslibres_escucha_turno_y_vuelve_al_modo_manual(self):
+        cfg = copy.deepcopy(config.PREDETERMINADA)
+        cfg['salida']['activada'] = False
+        voz = Voz(cfg, GrabFalsa(Grabacion()), mock.Mock(spec=['transcribir_pcm']))
+        hablante = mock.Mock(estado='lista')
+        hablante.esperando.return_value = False
+        cliente, registro, cerebro, sesion = mock.Mock(), mock.Mock(avisos=[]), mock.Mock(modelo='modelo'), mock.Mock()
+        cliente.nombre_real.return_value = 'modelo'
+        resultado = {'r': {'texto': 'respuesta', 'cancelado': False, 'metricas': {}}}
+        estado = {'voz': False, 'micro': True}
+        with mock.patch('builtins.input', side_effect=['/manoslibres on', '/salir']), \
+             mock.patch('rem.cli.Sesion', return_value=sesion), mock.patch('rem.cli._precargar'), \
+             mock.patch('rem.cli._escuchar', side_effect=[(Escucha('hola'), None), (None, None)]) as escucha, \
+             mock.patch('rem.cli._turno', return_value=resultado) as turno, \
+             mock.patch('rem.cli._comando', return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            cli._consola(cfg, [], cerebro, cliente, registro, None, None, None, voz, hablante, estado)
+        self.assertEqual(escucha.call_count, 2)
+        self.assertEqual(turno.call_args.args[1], 'hola')
+        self.assertFalse(estado['manoslibres'])
+
     def ejecutar(self, linea, voz, estado=None, cfg=None):
         estado = {"voz": False} if estado is None else estado
         cfg = cfg or {"voz": {"microfono": ""}}
@@ -392,6 +547,91 @@ class PruebasInterfazDeVoz(unittest.TestCase):
         self.assertEqual((cfg["voz"]["microfono"], len(guardados)), ("1", 1))
         self.assertEqual(self.ejecutar("/micro auto", v, cfg=cfg)[3]["voz"]["microfono"], "")
         self.assertFalse(self.ejecutar("/nombre", v)[0])  # no es un comando de voz
+
+    def test_micro_on_off_no_cambia_el_dispositivo(self):
+        v = Voz(CFGV, GrabFalsa(Grabacion()), RecFalso())
+        cfg = {"voz": {"microfono": "1"}}
+        _, _, estado, _, _ = self.ejecutar("/micro on", v, cfg=cfg)
+        self.assertTrue(estado["micro"] and estado["voz"])
+        _, _, estado, cfg, guardados = self.ejecutar("/micro off", v, estado=estado, cfg=cfg)
+        self.assertFalse(estado["micro"] or estado["voz"])
+        self.assertEqual(cfg["voz"]["microfono"], "1")
+        self.assertEqual(guardados, [])
+
+    def test_micro_off_bloquea_hablar_pero_permite_chat_escrito(self):
+        cfg = copy.deepcopy(config.PREDETERMINADA)
+        cfg["salida"]["activada"] = False
+        voz = Voz(cfg, GrabFalsa(Grabacion()), RecFalso())
+        hablante = mock.Mock(estado="apagada")
+        hablante.esperando.return_value = False
+        registro = mock.Mock(avisos=[])
+        cliente = mock.Mock()
+        cliente.nombre_real.return_value = "modelo"
+        cerebro = mock.Mock(modelo="modelo")
+        sesion = mock.Mock()
+        respuesta = {"r": {"texto": "respuesta", "cancelado": False, "metricas": {}}}
+        with mock.patch("builtins.input", side_effect=["/micro off", "/hablar", "hola por escrito", "/salir"]), \
+             mock.patch("rem.cli.Sesion", return_value=sesion), mock.patch("rem.cli._precargar"), \
+             mock.patch("rem.cli._escuchar") as escuchar, mock.patch("rem.cli._turno", return_value=respuesta) as turno, \
+             mock.patch("rem.cli._comando", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            cli._consola(cfg, [], cerebro, cliente, registro, None, None, None, voz, hablante,
+                         {"voz": False, "micro": True})
+        escuchar.assert_not_called()
+        self.assertEqual(turno.call_args.args[1], "hola por escrito")
+
+        hablante.esperando.side_effect = [True, False]
+        with mock.patch("builtins.input", side_effect=["/hablar", "/salir"]), \
+             mock.patch("rem.cli.Sesion", return_value=sesion), mock.patch("rem.cli._precargar"), \
+             mock.patch("rem.cli._escuchar") as escuchar, mock.patch("rem.cli._comando", return_value=False), \
+             contextlib.redirect_stdout(io.StringIO()):
+            cli._consola(cfg, [], cerebro, cliente, registro, None, None, None, voz, hablante,
+                         {"voz": False, "micro": True})
+        escuchar.assert_not_called()
+        hablante.silenciar.assert_not_called()
+
+
+class PruebasFaster(unittest.TestCase):
+    def test_worker_persistente_reutiliza_proceso_y_caduca(self):
+        import io
+
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        proc.stdin = io.BytesIO()
+        proc.stdout = io.BytesIO(b'{"texto":"uno"}\n{"texto":"dos"}\n{"texto":"tres"}\n')
+        rec = ReconocedorFaster("python", "modelo")
+        rec.retener_s = 120
+        with mock.patch("rem.voz.faster.subprocess.Popen", return_value=proc) as lanzar:
+            rec.preparar()
+            self.assertEqual(proc.stdin.getvalue(), b"")
+            self.assertEqual(rec.transcribir_pcm(b"\x01\x00"), "uno")
+            self.assertEqual(rec.transcribir_pcm(b"\x02\x00"), "dos")
+            self.assertEqual(rec.transcribir_pcm(b"\x03\x00", palabra="Rém"), "tres")
+            lanzar.assert_called_once()
+        self.assertEqual(proc.stdin.getvalue(), b"\x02\x00\x00\x00\x01\x00\x02\x00\x00\x00\x02\x00"
+                         b"\x02\x00\x00\x80\x04R\xc3\xa9m\x03\x00")
+        rec.retener_s = 0
+        rec.caducar()
+        self.assertFalse(rec.residente)
+        self.assertTrue(proc.stdin.closed and proc.stdout.closed)
+
+    def test_envia_pcm_por_stdin_y_limpia_texto(self):
+        proc = mock.Mock(returncode=0)
+        proc.communicate.return_value = (b'{"texto":"Hola [ruido] Rem"}', b"")
+        rec = ReconocedorFaster("python", "modelo")
+        with mock.patch("rem.voz.faster.subprocess.Popen", return_value=proc):
+            self.assertEqual(rec.transcribir_pcm(b"\x01\x00"), "Hola Rem")
+        proc.communicate.assert_called_once_with(input=b"\x01\x00", timeout=0.2)
+
+    def test_cancelar_termina_el_proceso_de_reconocimiento(self):
+        proc = mock.Mock(pid=123, returncode=None)
+        proc.poll.return_value = None
+        proc.communicate.side_effect = [subprocess.TimeoutExpired("stt", 0.2), (b"", b"")]
+        canc = Cancelacion()
+        canc.cancelar()
+        with mock.patch("rem.voz.faster.subprocess.Popen", return_value=proc), \
+             mock.patch("rem.voz.faster.subprocess.run"):
+            self.assertEqual(ReconocedorFaster("python", "modelo").transcribir_pcm(PCM, canc), "")
+        proc.kill.assert_called_once()
 
     def test_escuchar_devuelve_texto_o_error(self):
         class V:

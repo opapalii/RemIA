@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import wave
+from collections import deque
 from dataclasses import dataclass
 
 from . import ErrorVoz
@@ -17,6 +18,17 @@ from . import ErrorVoz
 TASA = 16000                                  # lo que necesita whisper
 BLOQUE_S = 0.1
 BLOQUE_BYTES = int(TASA * BLOQUE_S) * 2       # 16 bits = 2 bytes por muestra
+
+
+def _encolar(cola, bloque):
+    try:
+        cola.put_nowait(bloque)
+    except queue.Full:
+        try:
+            cola.get_nowait()
+        except queue.Empty:
+            pass
+        cola.put_nowait(bloque)
 
 
 def _muestras(pcm):
@@ -30,6 +42,15 @@ def _muestras(pcm):
 def rms(pcm):
     a = _muestras(pcm)
     return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
+
+
+def _banda_de_voz(pcm, nivel):
+    a = _muestras(pcm)
+    if len(a) < 2:
+        return False
+    energia = nivel * nivel * (len(a) - 1)
+    diferencias = sum((x - y) ** 2 for x, y in zip(a, a[1:]))
+    return .0025 * energia <= diferencias <= 1.21 * energia
 
 
 def a_16k_mono(pcm, tasa, canales):
@@ -71,6 +92,7 @@ class Grabacion:
     motivo: str = "fin"      # fin | sin_voz | max | cancelado
     duracion_s: float = 0.0
     umbral: float = 0.0
+    fin_voz_s: float = 0.0
 
 
 class Detector:
@@ -78,14 +100,20 @@ class Detector:
     MIN_UMBRAL = 250
 
     def __init__(self, bloque_s=BLOQUE_S, umbral=0, silencio_s=1.0, espera_voz_s=8.0, max_s=20.0,
-                 calibracion_s=0.4):
+                 calibracion_s=0.4, fin_adaptativo=False):
         self.umbral_fijo = umbral
         self.umbral = float(umbral)
         self.n_silencio = max(1, round(silencio_s / bloque_s))
-        self.max_espera = int(espera_voz_s / bloque_s)
+        self.n_silencio_breve = max(1, math.ceil(self.n_silencio * 0.6))
+        self.n_margen = math.ceil(0.2 / bloque_s)
+        self.n_frase_larga = math.ceil(3 / bloque_s)
+        self.fin_adaptativo = fin_adaptativo
+        self._pausa_interna = 0
+        self.max_espera = int(espera_voz_s / bloque_s) if espera_voz_s is not None else None
         self.max_bloques = int(max_s / bloque_s)
         self.n_calib = max(1, round(calibracion_s / bloque_s))
         self.calib, self.estado, self.n = [], "calibrando", 0
+        self._ambiente = 0.0
         self.inicio = None        # índice (desde 0) del primer bloque con voz
         self.ultimo_voz = 0       # nº de bloques hasta el último con voz
         self._altos = self._silencio = 0
@@ -96,51 +124,82 @@ class Detector:
             self.calib.append(nivel)
             if len(self.calib) >= self.n_calib:
                 if not self.umbral_fijo:
-                    ambiente = sorted(self.calib)[len(self.calib) // 4]
-                    self.umbral = max(self.MIN_UMBRAL, ambiente * 3)
+                    self._ambiente = sorted(self.calib)[len(self.calib) // 4]
+                    self.umbral = max(self.MIN_UMBRAL, self._ambiente * 3)
                 self.estado = "esperando"
         elif self.estado == "esperando":
             self._altos = self._altos + 1 if nivel > self.umbral else 0
+            if self.max_espera is None and not self._altos and not self.umbral_fijo and nivel:
+                self._ambiente += .025 * (min(nivel, self.umbral * .5) - self._ambiente)
+                self.umbral = max(self.MIN_UMBRAL, self._ambiente * 3)
             if self._altos >= 2:
                 self.estado, self.inicio, self.ultimo_voz = "hablando", self.n - self._altos, self.n
-            elif self.n > self.max_espera:
+            elif self.max_espera is not None and self.n > self.max_espera:
                 self.estado = "sin_voz"
         elif self.estado == "hablando":
             if nivel >= self.umbral * 0.7:
+                self._pausa_interna = max(self._pausa_interna, self._silencio)
                 self._silencio, self.ultimo_voz = 0, self.n
             else:
                 self._silencio += 1
-            if self._silencio >= self.n_silencio:
+            limite = self.n_silencio
+            if self.fin_adaptativo and self.ultimo_voz - self.inicio < self.n_frase_larga:
+                limite = min(limite, max(self.n_silencio_breve, self._pausa_interna + self.n_margen))
+            if self._silencio >= limite:
                 self.estado = "fin"
             elif self.n - self.inicio >= self.max_bloques:
                 self.estado = "max"
         return self.estado
 
 
-def _bucle(leer_bloque, cfg, cancelacion, al_estado):
+def _bucle(leer_bloque, cfg, cancelacion, al_estado, filtro=None):
     det = Detector(umbral=cfg.get("umbral", 0), silencio_s=cfg.get("silencio_s", 1.0),
-                   espera_voz_s=cfg.get("espera_voz_s", 8.0), max_s=cfg.get("max_s", 20.0))
+                   espera_voz_s=cfg.get("espera_voz_s", 8.0), max_s=cfg.get("max_s", 20.0),
+                   fin_adaptativo=cfg.get("fin_adaptativo", False))
+    margen = 3
+    prerrollo = deque(maxlen=margen + 2)
     bloques, previo, ultimo_dato = [], None, time.monotonic()
+    atenuar = cfg.get("atenuar_ruido", False)
     while True:
         if cancelacion is not None and cancelacion.cancelada:
             return Grabacion(motivo="cancelado")
         bloque = leer_bloque()
+        if cancelacion is not None and cancelacion.cancelada:
+            return Grabacion(motivo="cancelado")
         if bloque is None:
             if time.monotonic() - ultimo_dato > 3:
                 raise ErrorVoz("El micrófono no envía audio. ¿Está silenciado o desconectado?")
             continue
         ultimo_dato = time.monotonic()
-        bloques.append(bloque)
-        estado = det.alimentar(rms(bloque))
+        nivel = rms(bloque)
+        if filtro and filtro(bloque, nivel):
+            bloque, nivel = bytes(len(bloque)), 0
+        nivel_vad = nivel
+        if filtro and det.estado == "esperando" and nivel > det.umbral and not _banda_de_voz(bloque, nivel):
+            nivel_vad = 0
+        estado = det.alimentar(nivel_vad)
+        if atenuar and nivel < det.umbral * 0.7:
+            muestras = array.array("h", (x // 4 for x in _muestras(bloque)))
+            if sys.byteorder == "big":
+                muestras.byteswap()
+            bloque = muestras.tobytes()
+        if bloques:
+            bloques.append(bloque)
+        else:
+            prerrollo.append(bloque)
+            if estado == "hablando":
+                bloques = list(prerrollo)
+                prerrollo.clear()
         if estado != previo and al_estado:
             al_estado(estado)
         previo = estado
         if estado == "sin_voz":
-            return Grabacion(motivo="sin_voz", duracion_s=len(bloques) * BLOQUE_S, umbral=det.umbral)
+            return Grabacion(motivo="sin_voz", duracion_s=det.n * BLOQUE_S, umbral=det.umbral)
         if estado in ("fin", "max"):
-            ini = max(0, det.inicio - 3)
-            fin = min(len(bloques), det.ultimo_voz + 3)  # un poco de margen a cada lado
-            return Grabacion(b"".join(bloques[ini:fin]), estado, (fin - ini) * BLOQUE_S, det.umbral)
+            sobrantes = max(0, det.n - det.ultimo_voz - margen)
+            conservados = len(bloques) - sobrantes
+            return Grabacion(b"".join(bloques[:conservados]), estado, conservados * BLOQUE_S, det.umbral,
+                             (det.n - det.ultimo_voz) * BLOQUE_S)
 
 
 # ------------------------------------------------------------------ sounddevice
@@ -185,25 +244,25 @@ class GrabadoraSD:
                 s = self.sd.RawInputStream(
                     samplerate=tasa, channels=canales, dtype="int16", device=dispositivo,
                     blocksize=int(tasa * BLOQUE_S),
-                    callback=lambda datos, n, t, estado: cola.put(bytes(datos)))
+                    callback=lambda datos, n, t, estado: _encolar(cola, bytes(datos)))
                 return s, tasa, canales
             except Exception as e:  # noqa: BLE001
                 ultimo = e
         raise ErrorVoz(f"No he podido abrir el micrófono: {ultimo}")
 
-    def grabar(self, cfg, cancelacion=None, al_estado=None):
+    def grabar(self, cfg, cancelacion=None, al_estado=None, filtro=None):
         dispositivo = _dispositivo_sd(self.sd, cfg.get("microfono", self.dispositivo))
-        cola = queue.Queue()
+        cola = queue.Queue(maxsize=3)
         stream, tasa, canales = self._abrir(cola, dispositivo)
         try:
             stream.start()
 
             def leer():
                 try:
-                    return a_16k_mono(cola.get(timeout=0.5), tasa, canales)
+                    return a_16k_mono(cola.get(timeout=BLOQUE_S), tasa, canales)
                 except queue.Empty:
                     return None
-            return _bucle(leer, cfg, cancelacion, al_estado)
+            return _bucle(leer, cfg, cancelacion, al_estado, filtro)
         except ErrorVoz:
             raise
         except Exception as e:  # noqa: BLE001
@@ -234,7 +293,7 @@ class GrabadoraProceso:
             return []
         return self.listar_cmd[1](r.stdout)
 
-    def grabar(self, cfg, cancelacion=None, al_estado=None):
+    def grabar(self, cfg, cancelacion=None, al_estado=None, filtro=None):
         dispositivo = str(cfg.get("microfono", "") or "").strip()
         cmd = self.comando_base + (self.opcion_dispositivo(dispositivo) if dispositivo else [])
         try:
@@ -242,20 +301,20 @@ class GrabadoraProceso:
                                  stderr=subprocess.PIPE)
         except OSError as e:
             raise ErrorVoz(f"No he podido abrir el micrófono con {self.nombre}: {e}") from e
-        cola = queue.Queue()
+        cola = queue.Queue(maxsize=3)
 
         def lector():
             while True:
                 datos = p.stdout.read(BLOQUE_BYTES)
                 if not datos:
-                    cola.put(None)
+                    _encolar(cola, None)
                     return
-                cola.put(datos)
+                _encolar(cola, datos)
         threading.Thread(target=lector, daemon=True).start()
 
         def leer():
             try:
-                b = cola.get(timeout=0.5)
+                b = cola.get(timeout=BLOQUE_S)
             except queue.Empty:
                 return None
             if b is None:
@@ -267,7 +326,7 @@ class GrabadoraProceso:
                 raise ErrorVoz(f"{self.nombre} dejó de enviar audio. {err}".strip())
             return b
         try:
-            return _bucle(leer, cfg, cancelacion, al_estado)
+            return _bucle(leer, cfg, cancelacion, al_estado, filtro)
         finally:
             p.terminate()
             try:

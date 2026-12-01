@@ -13,9 +13,27 @@ _FAM = {"nya": r"nya+n?", "miau": r"miau+|miao|meow(?:\s+meow)*", "mrrp": r"mrr+
         "hmph": r"hmph|hmpf|tsk|mou"}
 _RE_MARCA = re.compile(r"\b(?:" + "|".join(f"(?P<{k}>{v})" for k, v in _FAM.items()) + r")\b~*", re.I)
 _RE_ACCION = re.compile(r"\*(?!\*)[^*\n]{2,80}\*")
+_ETIQUETA_VOZ = re.compile(
+    r"(?i)(?:\[(?:alegr[ií]a|feliz|triste|sorpresa|enfadad[oa]|neutr[oa]|pausa|risa|suspiro|"
+    r"happy|sad|neutral|laugh|sigh|whisper|pause)\]|</?(?:emotion|prosody|break)\b[^>]*>)")
+_RE_ACCION_MD = re.compile(r"(?<!\*)\*(?![\s*])[^*\n]{2,80}(?<!\s)\*(?!\*)")
 _RE_NEGRITA = re.compile(r"\*\*([^*\n]+)\*\*")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF][\uFE0F\u200d]*")
+_EMOJI_FELINO = frozenset("🐱🐈🐾😺😸😹😻😼😽🙀😿😾")
 _FIN_FRASE = re.compile(r"[.!?…]+[\"»”')\]]*\s+|\n+")
+_FIN_FRASE_MD = re.compile(r"(?<!\d)[.!?…]+[\"»”')\]*_`]*(?:[ \t]+|\n+)|\n+")
+_CERCA = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)")
+_VINETA = re.compile(r"^ {0,3}\*[ \t]")
+_CODIGO_EN_LINEA = re.compile(r"(`+[^`\n]+`+)")
+_SALUDO_INICIAL = re.compile(
+    r"^(?:hola|hey|ey|buenas(?: tardes| noches)?|buenos d[ií]as)(?=[\s!.,¿?]|$)", re.I
+)
+_SALUDO_DE_RELLENO = re.compile(
+    r"^\s*¡?(?:hola|hey|ey|buenas)[!.…]+\s*"
+    r"(?:¿(?:qu[eé] tal|c[oó]mo est[aá]s)\?\s*)?",
+    re.I,
+)
+_PREGUNTA_DE_SALUDO = re.compile(r"^\s*¿(?:qu[eé] tal|c[oó]mo est[aá]s)\?\s*", re.I)
 _BORRAR = "\0"
 _ADJ = ("listo cansado contento preparado seguro ocupado encantado agradecido sorprendido nervioso "
         "emocionado confundido enfadado harto agotado tranquilo despierto dispuesto animado asustado "
@@ -30,7 +48,7 @@ LIMITES = {"normal": (2, 1, 2), "jugueton": (2, 1, 2), "emocionada": (2, 1, 2),
            "tecnico": (1, 0, 1), "carinoso": (0, 0, 1), "serio": (0, 0, 0)}
 DIRECTIVAS = {
     "normal": "cálido, cercano y ligeramente travieso; responde breve si basta con una frase.",
-    "jugueton": "juguetona y exagerada, con humor y reacciones cómicas, sin alargar una respuesta sencilla.",
+    "jugueton": "Usa humor ligero cuando encaje con lo que pide el usuario.",
     "emocionada": "entusiasta; das opiniones concretas con argumentos y desarrollas lo necesario.",
     "tecnico": "compañera técnica clara y precisa; explica los pasos necesarios y, como mucho, una broma suave.",
     "carinoso": "cariñosa, tranquila y comprensiva; dedica espacio a lo importante, sin bromas ni gatuneo.",
@@ -70,11 +88,14 @@ def detectar_tono(texto, anterior="normal", restantes=0):
 class Segmentador:
     """Convierte el texto que llega a trozos en frases completas (sin cortar *acciones*)."""
 
-    def __init__(self):
+    def __init__(self, markdown=False):
         self.buf = ""
+        self.markdown = markdown
 
     def alimentar(self, trozo):
         self.buf += trozo
+        if self.markdown:
+            return self._alimentar_markdown()
         frases = []
         while True:
             fin = next((m.end() for m in _FIN_FRASE.finditer(self.buf)
@@ -85,9 +106,49 @@ class Segmentador:
             self.buf = self.buf[fin:]
         return [f for f in frases if f]
 
+    def _alimentar_markdown(self):
+        trozos = []
+        while self.buf:
+            cerca = _CERCA.match(self.buf)
+            if cerca:
+                cierre = re.search(r"(?m)^ {0,3}" + cerca[1][0] + r"{%d,}[ \t]*(?:\n|$)" % len(cerca[1]),
+                                   self.buf[cerca.end():])
+                if not cierre:
+                    break
+                fin = cerca.end() + cierre.end()
+            else:
+                inicio = _VINETA.match(self.buf)
+                offset = inicio.end() if inicio else 0
+                fin = next((m.end() for m in _FIN_FRASE_MD.finditer(self.buf)
+                            if m[0].endswith("\n") or
+                            (self.buf.count("*", offset, m.end()) % 2 == 0
+                             and self.buf.count("`", offset, m.end()) % 2 == 0)), None)
+                if fin is None:
+                    break
+            trozos.append(self.buf[:fin])
+            self.buf = self.buf[fin:]
+        return trozos
+
     def resto(self):
-        r, self.buf = self.buf.strip(), ""
+        r, self.buf = self.buf if self.markdown else self.buf.strip(), ""
         return r
+
+
+def bloque_codigo(texto):
+    return _CERCA.match(texto) is not None
+
+
+def empieza_con_saludo(texto):
+    return bool(_SALUDO_INICIAL.match(texto.lstrip("¡ \t\r\n")))
+
+
+def separar_saludo(texto, tras_saludo=False):
+    coincidencia = _SALUDO_DE_RELLENO.match(texto)
+    if tras_saludo and coincidencia is None:
+        coincidencia = _PREGUNTA_DE_SALUDO.match(texto)
+    if coincidencia is None:
+        return "", texto
+    return coincidencia[0], texto[coincidencia.end():]
 
 
 def feminizar(texto):
@@ -118,9 +179,12 @@ class Gobernador:
         self.correcciones = 0
         self.nueva_respuesta()
 
-    def nueva_respuesta(self, tono="normal", permitir_nombre=False):
+    def nueva_respuesta(self, tono="normal", permitir_nombre=False, *, felino=True):
         self.tono, self.permitir_nombre = tono, permitir_nombre
+        self.felino = felino
         self.max_marcas, self.max_acc, self.max_emo = LIMITES.get(tono, LIMITES["normal"])
+        if not felino:
+            self.max_marcas = self.max_acc = 0
         if len(self.con_marca) == 2 and all(self.con_marca):
             self.max_marcas = min(self.max_marcas, 1)   # no gatunear en todas las respuestas seguidas
         self._nm = self._na = self._ne = 0
@@ -138,16 +202,26 @@ class Gobernador:
         self._n = bool(self.nombre_fn() and re.search(re.escape(self.nombre_fn()), texto, re.I))
         self.cerrar_respuesta()
 
-    def frase(self, f):
+    def frase(self, f, markdown=False):
         antes = f
-        f = _RE_NEGRITA.sub(r"\1", f)
-        f = self._nombre(self._emojis(self._acciones(self._marcas(feminizar(f)))))
-        f = _tidy(f)
-        if not re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9]", f):
-            f = ""
+        if markdown:
+            if bloque_codigo(f) or not f.strip():
+                return f
+            izquierda, derecha = len(f) - len(f.lstrip()), len(f.rstrip())
+            partes = _CODIGO_EN_LINEA.split(f[izquierda:derecha])
+            prosa = "".join(p if i % 2 else self._gobernar_prosa(p, markdown)
+                            for i, p in enumerate(partes))
+            f = antes[:izquierda] + prosa + antes[derecha:]
+        else:
+            f = _tidy(self._gobernar_prosa(_RE_NEGRITA.sub(r"\1", f), markdown))
+            if not re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9]", f):
+                f = ""
         if f != antes:
             self.correcciones += 1
         return f
+
+    def _gobernar_prosa(self, f, markdown):
+        return self._nombre(self._emojis(self._acciones(self._marcas(feminizar(f)), markdown)))
 
     def _marcas(self, f):
         en_frase = {"hay": False}
@@ -169,18 +243,20 @@ class Gobernador:
         f = re.sub(rf"\s*,?\s*(?:[¡!]\s*)?{_BORRAR}", "", f)
         return _mayuscula_inicial(f) if inicio else f
 
-    def _acciones(self, f):
+    def _acciones(self, f, markdown=False):
         def sust(m):
             if self._na < self.max_acc and not self.accion_prev:
                 self._na += 1
                 return m.group(0)
             return ""
-        return _RE_ACCION.sub(sust, f)
+        return (_RE_ACCION_MD if markdown else _RE_ACCION).sub(sust, f)
 
     def _emojis(self, f):
         en_frase = {"n": 0}
 
         def sust(m):
+            if not self.felino and m.group(0)[0] in _EMOJI_FELINO:
+                return ""
             if self._ne < self.max_emo and en_frase["n"] == 0:
                 self._ne += 1
                 en_frase["n"] += 1
@@ -208,13 +284,15 @@ def limpiar_para_voz(texto, interjecciones=False):
     """Solo lo que se debe pronunciar: sin código, rutas, opciones de terminal, acciones ni emojis."""
     t = re.sub(r"```.*?```", " ", texto or "", flags=re.S)
     t = re.sub(r"`[^`]*`", " ", t)
+    t = re.sub(r"\[([^\]\n]+)\]\(https?://[^)\n]+\)", r"\1", t)
+    t = _ETIQUETA_VOZ.sub(" ", t)
     t = re.sub(r"https?://\S+|www\.\S+", " ", t)
     t = re.sub(r"(?<![\w/])(?:~|\.{1,2})?/(?:[\w.\-]+/)+[\w.\-]*|\b[A-Za-z]:\\\S+", " ", t)
     t = re.sub(r"(?<!\S)--?[A-Za-z][\w-]*(?:=\S+)?", " ", t)
     t = _RE_ACCION.sub(" ", _RE_NEGRITA.sub(r"\1", t))
     t = _EMOJI.sub(" ", t)
     t = _RE_MARCA.sub(lambda m: m.group(0).replace("~", "") if interjecciones else " ", t)
-    t = re.sub(r"[*_#>~|]+", " ", t)
+    t = re.sub(r"[*_#<>~|•]+", " ", t)
     t = re.sub(r"[¡¿]\s*(?=[!?.,;]|$)", "", _tidy(t))
     t = re.sub(r"^[!?.,;\s]+", "", t)
     return t if re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9]", t) else ""

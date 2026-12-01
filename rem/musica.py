@@ -285,10 +285,11 @@ class Musica:
     def _asegurar_spotify(self):
         if self.control.corriendo():
             return True
-        self.abrir_spotify()
+        if self.abrir_spotify() is False:
+            return False
         return self._esperar(self.control.corriendo, float(self.cfg.get("esperar_s", 12)))
 
-    def reproducir(self, consulta):
+    def reproducir(self, consulta, vigente=lambda: True):
         q = (consulta or "").strip()
         if not q:
             return RespuestaMusica(False, "Dime qué quieres escuchar.", directo="Dime qué quieres escuchar.")
@@ -312,12 +313,16 @@ class Musica:
         if not self._asegurar_spotify():
             m = "No he podido abrir Spotify."
             return RespuestaMusica(False, m, directo=m)
+        if not vigente():
+            return RespuestaMusica(False, "Acción cancelada.", directo="Acción cancelada.")
         if objetivo is None:   # camino 3: solo la búsqueda; la canción la pulsas tú
             ok = self.control.abrir_uri("spotify:search:" + urllib.parse.quote(q))
             m = (f"He abierto la búsqueda de «{q}» en Spotify; dale tú al play. " + aviso
                  + " Con /musica puedes guardar favoritos o conectar la API para que la ponga sola.").strip()
             return RespuestaMusica(ok, m, False, m if ok else "No he podido abrir Spotify.")
         antes = self.control.estado()
+        if not vigente():
+            return RespuestaMusica(False, "Acción cancelada.", directo="Acción cancelada.")
         if not self.control.abrir_uri(objetivo["uri"]):
             m = "No he podido pasarle la canción a Spotify."
             return RespuestaMusica(False, m, directo=m)
@@ -341,13 +346,15 @@ class Musica:
         m = f"He pedido «{objetivo['nombre']}» a Spotify, pero no he podido comprobar que esté sonando."
         return RespuestaMusica(True, m, False, m, {"uri": objetivo["uri"]})
 
-    def controlar(self, accion):
+    def controlar(self, accion, vigente=lambda: True):
         if accion not in ACCIONES:
             m = f"No sé hacer «{accion}» con la música."
             return RespuestaMusica(False, m, directo=m)
         if not self.control.disponible or not self.control.corriendo():
             m = "Spotify no está abierto, así que no hay nada que controlar."
             return RespuestaMusica(False, m, directo=m)
+        if not vigente():
+            return RespuestaMusica(False, "Acción cancelada.", directo="Acción cancelada.")
         if not self.control.accion(accion):
             m = "No he podido enviarle esa orden a Spotify."
             return RespuestaMusica(False, m, directo=m)

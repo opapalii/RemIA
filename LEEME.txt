@@ -5,10 +5,18 @@ Un chat de texto con Rem en la terminal. Usa Ollama (modelo por defecto:
 huihui_ai/qwen3.5-abliterated:2b) y puede usar herramientas reales: abrir cualquier
 aplicación instalada (Discord, Spotify, Brave, Steam...), abrir páginas web y carpetas,
 buscar archivos por nombre y decir la hora o la fecha.
-La interfaz actual es de terminal. La voz de salida está integrada de forma opcional;
-el avatar gráfico y la memoria completa siguen pendientes de fases posteriores.
+Puedes usar la terminal o la interfaz de escritorio. La voz de salida y la
+memoria local son opcionales.
+
+INTERFAZ DE ESCRITORIO
+Instala el extra `.[interfaz]` con pip y ejecuta `py -3.15 -m rem.grafica` o
+abre iniciar_rem_grafica.bat en Windows. Pulsa Intro para enviar y Mayús+Intro
+para escribir otra línea. En Ajustes puedes cambiar la voz, el micrófono y la
+memoria local. Ctrl+, abre ese panel y Esc detiene el turno activo.
 
 CAMBIOS DE LA 0.5.1
+ - El prompt de Rem es más breve y pide español de España, expresividad felina ocasional
+   y un tono cuidadoso en situaciones difíciles. El modelo puede no seguirlo siempre.
  - Se estabilizó la cancelación de respuestas y el cierre de recursos de TTS.
  - Se añadió pyproject.toml; las dependencias pesadas siguen siendo opcionales.
  - Se prepararon contratos para proveedores LLM, STT, TTS, memoria y eventos sin cambiar

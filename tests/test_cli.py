@@ -74,6 +74,19 @@ class PruebasComandosHabla(unittest.TestCase):
 
 
 class PruebasTurnoConVoz(unittest.TestCase):
+    def test_la_consola_conserva_simbolos_y_texto_original(self):
+        original = '¡Hola! **Qué ilusión** 🐾 12,50 € y 50%.'
+        class Cerebro:
+            def responder(self, texto, al_texto, al_evento, confirmar, cancelacion):
+                al_texto(original)
+                return {"texto": original, "cancelado": False, "metricas": {}}
+        hablante = HablanteFalso()
+        salida = cli.Salida(SimpleNamespace(anotar=lambda t: None))
+        resultado, impreso = capturar(cli._turno, Cerebro(), 'hola', salida, hablante)
+        self.assertIn(original, impreso)
+        self.assertEqual(resultado['r']['texto'], original)
+        self.assertEqual(hablante.dichas, [original])
+
     def test_cada_frase_se_pinta_y_se_dice_y_ctrl_c_calla(self):
         class Cerebro:
             def responder(self, texto, al_texto, al_evento, confirmar, cancelacion):

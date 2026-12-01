@@ -23,7 +23,7 @@ class PruebasConfig(unittest.TestCase):
 
     def test_los_valores_del_usuario_se_mezclan_con_los_de_por_defecto(self):
         self.ruta.parent.mkdir(parents=True)
-        self.ruta.write_text(json.dumps({"version": 3, "ollama": {"modelo": "otro:7b"}}), encoding="utf-8")
+        self.ruta.write_text(json.dumps({"version": config.VERSION, "ollama": {"modelo": "otro:7b"}}), encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual(avisos, [])
         self.assertEqual(cfg["ollama"]["modelo"], "otro:7b")
@@ -47,7 +47,7 @@ class PruebasConfig(unittest.TestCase):
 
     def test_el_proveedor_llm_valido_es_ollama(self):
         self.ruta.parent.mkdir(parents=True)
-        self.ruta.write_text(json.dumps({"version": 3, "llm": {"provider": "ollama"}}),
+        self.ruta.write_text(json.dumps({"version": config.VERSION, "llm": {"provider": "ollama"}}),
                              encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual(avisos, [])
@@ -56,7 +56,7 @@ class PruebasConfig(unittest.TestCase):
     def test_proveedor_llm_desconocido_hace_fallback_y_avisa(self):
         self.ruta.parent.mkdir(parents=True)
         self.ruta.write_text(json.dumps({
-            "version": 3,
+            "version": config.VERSION,
             "llm": {"provider": "otro"},
             "ollama": {"modelo": "otro:7b"},
         }), encoding="utf-8")
@@ -70,7 +70,7 @@ class PruebasConfig(unittest.TestCase):
 
     def test_proveedor_llm_de_tipo_invalido_hace_fallback_y_avisa(self):
         self.ruta.parent.mkdir(parents=True)
-        self.ruta.write_text(json.dumps({"version": 3, "llm": {"provider": 7}}),
+        self.ruta.write_text(json.dumps({"version": config.VERSION, "llm": {"provider": 7}}),
                              encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual(cfg["llm"]["provider"], "ollama")
@@ -80,7 +80,7 @@ class PruebasConfig(unittest.TestCase):
     def test_configuracion_antigua_sin_bloque_llm_usa_ollama_y_conserva_opciones(self):
         self.ruta.parent.mkdir(parents=True)
         self.ruta.write_text(json.dumps({
-            "version": 3,
+            "version": config.VERSION,
             "ollama": {"modelo": "antiguo:7b", "temperatura": 0.9},
         }), encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
@@ -99,7 +99,7 @@ class PruebasConfig(unittest.TestCase):
 
     def test_tipo_incorrecto_usa_el_valor_por_defecto_y_avisa(self):
         self.ruta.parent.mkdir(parents=True)
-        self.ruta.write_text(json.dumps({"version": 3, "ollama": {"num_ctx": "grande", "pensar": 1}}),
+        self.ruta.write_text(json.dumps({"version": config.VERSION, "ollama": {"num_ctx": "grande", "pensar": 1}}),
                              encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual(cfg["ollama"]["num_ctx"], config.PREDETERMINADA["ollama"]["num_ctx"])
@@ -108,7 +108,7 @@ class PruebasConfig(unittest.TestCase):
 
     def test_bloque_que_no_es_bloque_se_corrige(self):
         self.ruta.parent.mkdir(parents=True)
-        self.ruta.write_text(json.dumps({"version": 3, "ollama": "hola"}), encoding="utf-8")
+        self.ruta.write_text(json.dumps({"version": config.VERSION, "ollama": "hola"}), encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual(cfg["ollama"], config.PREDETERMINADA["ollama"])
         self.assertEqual(len(avisos), 1)
@@ -121,7 +121,7 @@ class PruebasConfig(unittest.TestCase):
 
     def test_aplicaciones_y_tareas_son_libres(self):
         self.ruta.parent.mkdir(parents=True)
-        self.ruta.write_text(json.dumps({"version": 3, "herramientas": {"aplicaciones": {"bloc": "notepad.exe"}}}),
+        self.ruta.write_text(json.dumps({"version": config.VERSION, "herramientas": {"aplicaciones": {"bloc": "notepad.exe"}}}),
                              encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual(avisos, [])
@@ -138,7 +138,7 @@ class PruebasConfig(unittest.TestCase):
     def test_valores_nuevos_por_defecto(self):
         cfg, _ = config.cargar(self.ruta)
         self.assertEqual((cfg["version"], cfg["conversacion"]["herramientas"], cfg["ollama"]["temperatura"],
-                          cfg["conversacion"]["respuesta_tras_herramienta"]), (3, "auto", 0.7, "mixto"))
+                          cfg["conversacion"]["respuesta_tras_herramienta"]), (config.VERSION, "auto", 0.7, "mixto"))
         self.assertEqual((cfg["ollama"]["top_p"], cfg["ollama"]["top_k"], cfg["ollama"]["presence_penalty"]),
                          (0.8, 20, 1.5))
         for bloque in ("salida", "voz", "musica"):
@@ -151,6 +151,9 @@ class PruebasConfig(unittest.TestCase):
                 "activada": False,
                 "ruta": "memoria.sqlite3",
                 "max_recuerdos_prompt": 5,
+                "max_tokens_prompt": 768,
+                "embeddings_python": "",
+                "embeddings_modelo": "",
                 "recuperar_contexto": True,
             },
         )
@@ -158,11 +161,14 @@ class PruebasConfig(unittest.TestCase):
     def test_memoria_se_puede_activar_y_configurar(self):
         self.ruta.parent.mkdir(parents=True)
         self.ruta.write_text(json.dumps({
-            "version": 3,
+            "version": config.VERSION,
             "memoria": {
                 "activada": True,
                 "ruta": "privada/rem.sqlite3",
                 "max_recuerdos_prompt": 2,
+                "max_tokens_prompt": 360,
+                "embeddings_python": "python/local",
+                "embeddings_modelo": "modelos/minilm",
                 "recuperar_contexto": False,
             },
         }), encoding="utf-8")
@@ -170,6 +176,9 @@ class PruebasConfig(unittest.TestCase):
         self.assertEqual(avisos, [])
         self.assertTrue(cfg["memoria"]["activada"])
         self.assertEqual(cfg["memoria"]["max_recuerdos_prompt"], 2)
+        self.assertEqual(cfg["memoria"]["max_tokens_prompt"], 360)
+        self.assertEqual(cfg["memoria"]["embeddings_python"], "python/local")
+        self.assertEqual(cfg["memoria"]["embeddings_modelo"], "modelos/minilm")
         self.assertFalse(cfg["memoria"]["recuperar_contexto"])
         self.assertEqual(config.ruta_memoria(cfg, self.ruta.parent),
                          self.ruta.parent / "privada" / "rem.sqlite3")
@@ -184,7 +193,7 @@ class PruebasConfig(unittest.TestCase):
                              encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual(len(avisos), 1)
-        self.assertIn("versión 3", avisos[0])
+        self.assertIn(f"versión {config.VERSION}", avisos[0])
         self.assertFalse(cfg["memoria"]["activada"])
         self.assertEqual(cfg["memoria"]["ruta"], "memoria.sqlite3")
 
@@ -199,9 +208,9 @@ class PruebasConfig(unittest.TestCase):
                           cfg["conversacion"]["respuesta_tras_herramienta"], cfg["ollama"]["modelo"]),
                          (0.7, "auto", "directa", "mio:7b"))    # lo que elegiste tú («directa») no se toca
         self.assertEqual(len(avisos), 1)
-        self.assertIn("versión 3", avisos[0])
+        self.assertIn(f"versión {config.VERSION}", avisos[0])
         guardado = json.loads(self.ruta.read_text(encoding="utf-8"))
-        self.assertEqual((guardado["version"], guardado["ollama"]["temperatura"]), (3, 0.7))
+        self.assertEqual((guardado["version"], guardado["ollama"]["temperatura"]), (config.VERSION, 0.7))
         self.assertEqual(config.cargar(self.ruta)[1], [])  # la segunda vez ya no avisa
 
     def test_un_config_de_la_version_1_pasa_por_todas_las_migraciones(self):
@@ -223,10 +232,20 @@ class PruebasConfig(unittest.TestCase):
 
     def test_una_version_actual_no_se_migra(self):
         self.ruta.parent.mkdir(parents=True)
-        self.ruta.write_text(json.dumps({"version": 3, "conversacion": {"herramientas": "siempre"}}),
+        self.ruta.write_text(json.dumps({"version": config.VERSION, "conversacion": {"herramientas": "siempre"}}),
                              encoding="utf-8")
         cfg, avisos = config.cargar(self.ruta)
         self.assertEqual((cfg["conversacion"]["herramientas"], avisos), ("siempre", []))
+
+    def test_historial_anterior_sube_solo_si_conservaba_ocho_mensajes(self):
+        self.ruta.parent.mkdir(parents=True)
+        for anterior, esperado in ((8, 16), (4, 4), (0, 0), (20, 20)):
+            with self.subTest(anterior=anterior):
+                self.ruta.write_text(json.dumps({"version": 3, "conversacion": {"max_mensajes": anterior}}),
+                                     encoding="utf-8")
+                cfg, _ = config.cargar(self.ruta)
+                self.assertEqual(cfg["conversacion"]["max_mensajes"], esperado)
+                self.assertEqual(config.cargar(self.ruta)[1], [])
 
     def test_los_valores_por_defecto_no_se_comparten_entre_cargas(self):
         a, _ = config.cargar(self.ruta)

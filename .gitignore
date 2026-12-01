@@ -1,7 +1,10 @@
 __pycache__/
+/datos/
+/mujer_es_es.wav
 *.py[cod]
 .pytest_cache/
 .venv/
 venv/
 
-datos/config.json
+.env
+.env.*

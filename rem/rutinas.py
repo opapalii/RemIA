@@ -6,17 +6,17 @@ Rem te enseña lo que ha entendido y solo la guarda si le dices que sí.
 """
 import difflib
 import json
-import os
 import re
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from .config import guardar
 from .texto import limpiar_consulta, normalizar
 
-PASOS = ("abrir_aplicacion", "abrir_url", "abrir_carpeta", "reproducir_musica", "control_musica")
+PASOS = ("abrir_aplicacion", "abrir_url", "abrir_carpeta", "reproducir_musica", "control_musica",
+         "gestionar_ventana", "volumen", "reproduccion_windows", "no_molestar", "perfil_avatar")
 PSEUDOPASOS = ("esperar", "decir")
 SITIOS = {"modrinth": "https://modrinth.com", "curseforge": "https://www.curseforge.com/minecraft",
           "youtube": "https://www.youtube.com", "twitch": "https://www.twitch.tv", "github": "https://github.com",
@@ -61,33 +61,44 @@ class Almacen:
                 self.avisos.append(f"Ignoro la rutina «{nombre}» de rutinas.json: está mal formada.")
 
     def _escribir(self):
-        self.ruta.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.ruta.parent, suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"rutinas": {n: {"descripcion": r.descripcion, "frases": r.frases, "pasos": r.pasos,
-                                       "creada": r.creada} for n, r in self.rutinas.items()}},
-                      f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.ruta)
+        guardar({"rutinas": {n: {"descripcion": r.descripcion, "frases": r.frases, "pasos": r.pasos,
+                                 "creada": r.creada} for n, r in self.rutinas.items()}}, self.ruta)
 
-    def guardar(self, rutina):
+    def guardar(self, rutina, anterior_nombre=None):
+        anterior = self.rutinas.copy()
+        if anterior_nombre is not None and anterior_nombre != rutina.nombre:
+            self.rutinas.pop(anterior_nombre, None)
         self.rutinas[rutina.nombre] = rutina
-        self._escribir()
+        try:
+            self._escribir()
+        except OSError:
+            self.rutinas = anterior
+            raise
 
     def borrar(self, nombre):
         clave = next((n for n in self.rutinas if normalizar(n) == normalizar(nombre)), None)
         if clave is None:
             return False
+        anterior = self.rutinas.copy()
         del self.rutinas[clave]
-        self._escribir()
+        try:
+            self._escribir()
+        except OSError:
+            self.rutinas = anterior
+            raise
         return True
 
-    def buscar(self, texto):
+    def buscar(self, texto, exacta=False):
         """La rutina cuya frase dices (con tolerancia a erratas; «no quiero jugar» no cuenta)."""
         t = normalizar(texto)
         for r in self.rutinas.values():
             for frase in r.frases:
                 f = normalizar(frase)
                 if not f or not t:
+                    continue
+                if exacta:
+                    if t == f or t == "ejecuta rutina " + normalizar(r.nombre):
+                        return r
                     continue
                 m = re.search(rf"(?<!\w){re.escape(f)}(?!\w)", t)
                 if m:
@@ -105,7 +116,7 @@ def describir_paso(p):
             "abrir_carpeta": lambda: f"abrir la carpeta {a.get('carpeta', '?')}",
             "reproducir_musica": lambda: f"poner «{a.get('cancion', '?')}» en Spotify",
             "control_musica": lambda: f"música: {a.get('accion', '?')}", "esperar": lambda: f"esperar {a.get('segundos', 1)} s",
-            "decir": lambda: f"decir «{a.get('texto', '')}»"}[h]()
+            "decir": lambda: f"decir «{a.get('texto', '')}»"}.get(h, lambda: h.replace("_", " "))()
 
 
 @dataclass
@@ -182,13 +193,21 @@ def proponer(texto, resolutor):
     return Propuesta(_nombre_rutina(frase), frase, pasos, resumen, faltan)
 
 
-def ejecutar(rutina, ejecutar_herramienta, pausa=time.sleep):
+def ejecutar(rutina, ejecutar_herramienta, pausa=time.sleep, cancelar=None):
     """Ejecuta los pasos en orden. Devuelve una lista de dicts: paso, ok, verificado, mensaje, directo."""
     salida = []
     for paso in rutina.pasos:
+        if cancelar and cancelar.cancelada:
+            break
         h, a = paso["herramienta"], paso.get("argumentos", {})
         if h == "esperar":
-            pausa(max(0.0, min(float(a.get("segundos", 1)), 30.0)))
+            segundos = max(0.0, min(float(a.get("segundos", 1)), 30.0))
+            if cancelar:
+                fin = time.monotonic() + segundos
+                while not cancelar.cancelada and time.monotonic() < fin:
+                    pausa(max(0, min(.1, fin - time.monotonic())))
+            else:
+                pausa(segundos)
             continue
         if h == "decir":
             salida.append({"paso": paso, "ok": True, "verificado": True, "mensaje": str(a.get("texto", "")),

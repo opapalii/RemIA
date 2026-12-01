@@ -11,6 +11,7 @@ from .arquitectura import crear_proveedor
 from .cerebro import Cerebro
 from .habla import Hablante, MotorChatterbox, Reproductor
 from .herramientas import Registro
+from .memoria import MemoriaError, SQLiteMemoryService, parece_sensible
 from .ollama import Cancelacion, OllamaError
 from .perfil import Perfil, limpiar_nombre
 from .plataforma import Plataforma
@@ -22,6 +23,7 @@ AYUDA = """Comandos:
   /ayuda                 esta ayuda
   /salir                 salir (también Ctrl+D)
   /limpiar               olvidar la conversación actual
+  /memoria [on|off]      consultar o cambiar la memoria persistente; «recuerda que…» guarda un dato
   /modelo [nombre]       ver o cambiar el modelo (se guarda en la configuración)
   /pensar on|off         activar o no el modo 'pensar' (más lento, razona mejor)
   /herramientas [modo]   ver las herramientas o cambiar el modo: siempre | auto | nunca
@@ -38,6 +40,8 @@ AYUDA = """Comandos:
   /hablar  (o /h)        habla tú: Rem te escucha, te transcribe y te contesta
   /voz [on|off]          estado de la voz; con "on", pulsar Enter sin escribir = hablar
   /micros                lista de micrófonos;  /micro [nº o nombre]  elige uno
+  /micro on|off          activa o desactiva el micrófono para hablar
+  /manoslibres on|off    conversación automática; Ctrl+C detiene la escucha
   /nombre [tu nombre]    ver o guardar cómo te llamas (también vale decir «me llamo Ana»)
   /olvidar nombre        que Rem olvide tu nombre
   /acciones              últimas acciones ejecutadas
@@ -62,6 +66,8 @@ class Sesion:
             return
         try:
             with open(self.ruta, "a", encoding="utf-8") as f:
+                if parece_sensible("", texto):
+                    texto = "[contenido sensible omitido]"
                 f.write(texto.rstrip("\n") + "\n")
         except OSError:
             pass
@@ -74,6 +80,7 @@ class Salida:
         self.sesion = sesion
         self._linea_abierta = False
         self._acumulado = []
+        self.turno_privado = False
 
     def texto(self, s):
         if not self._linea_abierta:
@@ -89,8 +96,15 @@ class Salida:
 
     def evento(self, ev):
         self._cerrar_linea()
+        if ev.get("privado"):
+            self.turno_privado = True
+            if ev["tipo"] in ("herramienta", "consulta_inicio"):
+                print("  [herramienta] " + "".join(c for c in ev["nombre"] if c.isalnum() or c == "_")[:40])
+            elif ev["tipo"] == "consulta_fin" and ev["resultado"].fuente:
+                print("  [fuente] " + ev["resultado"].fuente)
+            return
         if ev["tipo"] == "recuerdo":
-            print(f"  [recuerdo] {ev['texto']} (puedes borrarlo con /olvidar nombre)")
+            print(f"  [recuerdo] {ev['texto']}")
             self.sesion.anotar(f"[recuerdo] {ev['texto']}")
         elif ev["tipo"] == "aviso":
             print(f"  [aviso] {ev['texto']}")
@@ -151,12 +165,20 @@ def _turno(cerebro, texto, salida, hablante=None):
 
     def trabajo():
         try:
+            voz_consulta = None
+
+            def al_evento(evento):
+                nonlocal voz_consulta
+                if evento["tipo"] == "consulta_fin":
+                    voz_consulta = evento["resultado"].voz
+                salida.evento(evento)
+
             def al_texto(s):
                 salida.texto(s)
                 if hablante:
-                    hablante.decir(s)    # cada frase suena en cuanto está lista
+                    hablante.decir(voz_consulta or s)
             caja_res["r"] = cerebro.responder(texto, al_texto=al_texto,
-                                              al_evento=salida.evento, confirmar=confirmar,
+                                              al_evento=al_evento, confirmar=confirmar,
                                               cancelacion=cancelacion)
         except OllamaError as e:
             caja_res["e"] = str(e)
@@ -214,6 +236,8 @@ def _escuchar(voz):
             print("  Escuchando... habla cuando quieras (Ctrl+C cancela).")
         elif estado == "hablando":
             print("  Te oigo...")
+        elif estado == "procesando":
+            print("  Procesando audio...")
 
     def trabajo():
         try:
@@ -242,6 +266,7 @@ def _cmd_voz(linea, voz, cfg, estado, guardar=cfgmod.guardar):
     if cmd == "/voz":
         if arg.lower() == "on":
             if voz.lista:
+                estado["micro"] = True
                 estado["voz"] = True
                 print("Modo voz activado: pulsa Enter sin escribir nada para hablar.")
             else:
@@ -260,9 +285,32 @@ def _cmd_voz(linea, voz, cfg, estado, guardar=cfgmod.guardar):
             print(e)
             micros = []
         print("\n".join(f"  {i}: {n}" for i, n in micros) if micros else "No veo ningún micrófono.")
+    elif cmd == "/manoslibres":
+        if arg.lower() == "on":
+            if voz.lista and hasattr(voz.reconocedor, "transcribir_pcm"):
+                estado["manoslibres"], estado["micro"] = True, True
+                print("Manos libres activado. Ctrl+C detiene la escucha.")
+            else:
+                print("Manos libres requiere un micrófono y reconocimiento en memoria disponibles.")
+        elif arg.lower() == "off":
+            estado["manoslibres"] = False
+            print("Manos libres desactivado.")
+        else:
+            print("Uso: /manoslibres on|off")
     elif cmd == "/micro":
         if not arg:
             print(f"Micrófono elegido: {cfg['voz'].get('microfono') or 'el predeterminado'}")
+        elif arg.lower() == "on":
+            if voz.lista:
+                estado["micro"], estado["voz"] = True, True
+                print("Micrófono activado: pulsa Enter sin escribir para hablar.")
+            else:
+                print("La voz no está lista todavía:")
+                print("\n".join(voz.ayuda_instalacion()))
+        elif arg.lower() == "off":
+            estado["micro"], estado["voz"] = False, False
+            estado["manoslibres"] = False
+            print("Micrófono desactivado.")
         else:
             cfg["voz"]["microfono"] = "" if arg.lower() in ("auto", "predeterminado") else arg
             guardar(cfg)
@@ -331,7 +379,7 @@ def _cmd_programar(linea, cerebro, registro):
             if clave is None:
                 print("No tengo ninguna rutina con ese nombre. Mira /rutinas.")
             else:
-                for x in ejecutar_rutina(almacen.rutinas[clave], lambda h, a: registro.ejecutar(h, a, confirmada=True)):
+                for x in ejecutar_rutina(almacen.rutinas[clave], lambda h, a: registro.ejecutar(h, a, confirmar=_preguntar)):
                     estado = ("OK, comprobado" if x["verificado"] else "OK, sin comprobar") if x["ok"] else "ERROR"
                     print(f"  {describir_paso(x['paso'])}: {estado} - {x['mensaje']}")
         else:
@@ -365,6 +413,43 @@ def _cmd_programar(linea, cerebro, registro):
     return True
 
 
+def _abrir_memoria(cfg):
+    from .embeddings import MiniLM
+
+    opciones = cfg["memoria"]
+    python, ruta = opciones.get("embeddings_python"), opciones.get("embeddings_modelo")
+    proveedor = MiniLM(python, ruta) if python and ruta else None
+    return SQLiteMemoryService(cfgmod.ruta_memoria(cfg, cfgmod.DIR_DATOS), embeddings=proveedor)
+
+
+def _cmd_memoria(arg, cerebro, cfg):
+    opcion = arg.lower()
+    if opcion not in ("on", "off"):
+        estado = "activa" if cerebro.memoria is not None else "inactiva"
+        print(f"Memoria persistente {estado}. Usa /memoria on|off.")
+        return
+    activar = opcion == "on"
+    anterior = cerebro.memoria
+    nueva = anterior
+    try:
+        if activar and anterior is None:
+            nueva = _abrir_memoria(cfg)
+        bloque = dict(cfg["memoria"], activada=activar)
+        cfgmod.guardar(dict(cfg, memoria=bloque))
+    except (MemoriaError, OSError) as error:
+        if nueva is not anterior:
+            nueva.close()
+        print(f"No he podido cambiar la memoria: {error}")
+        return
+    cfg["memoria"] = bloque
+    cerebro.memoria = nueva if activar else None
+    if not activar:
+        cerebro.reiniciar()
+        if anterior is not None:
+            anterior.close()
+    print("Memoria persistente activada." if activar else "Memoria persistente desactivada.")
+
+
 def _comando(linea, cerebro, cliente, plat, registro, acciones, cfg, perfil):
     """Procesa un /comando. Devuelve False si hay que salir."""
     partes = linea.split(maxsplit=1)
@@ -376,6 +461,8 @@ def _comando(linea, cerebro, cliente, plat, registro, acciones, cfg, perfil):
     elif cmd == "/limpiar":
         cerebro.reiniciar()
         print("Conversación reiniciada.")
+    elif cmd == "/memoria":
+        _cmd_memoria(arg, cerebro, cfg)
     elif cmd == "/modelo":
         try:
             if not arg:
@@ -427,7 +514,7 @@ def _comando(linea, cerebro, cliente, plat, registro, acciones, cfg, perfil):
             print(f"  + {len(instaladas)} aplicaciones instaladas que puedo abrir "
                   "(prueba: /apps buscar discord)")
     elif cmd == "/acciones":
-        lineas = acciones.ultimas(10)
+        lineas = acciones.resumen(10)
         print("\n".join(lineas) if lineas else "Todavía no he ejecutado ninguna acción.")
     elif cmd == "/nombre":
         if not arg:
@@ -478,14 +565,16 @@ def main(argv=None):
     cfg, avisos = cfgmod.cargar()
     plat = Plataforma()
     acciones = RegistroAcciones(cfgmod.DIR_DATOS / "acciones.log",
-                                activo=cfg["registro"].get("acciones", True))
-    registro = Registro(cfg, plat, acciones)
+                                activo=cfg["registro"].get("acciones", True), privado=True)
+    registro = Registro(cfg, plat, acciones, datos_dir=cfgmod.DIR_DATOS, seguro=True,
+                        guardar_config=lambda nueva: cfgmod.guardar(nueva, cfgmod.RUTA_CONFIG))
     cliente, proveedor = crear_proveedor(cfg)
     try:
         voz = Voz.crear(cfg, cfgmod.RAIZ)
     except Exception as e:  # noqa: BLE001 - la voz es opcional: nunca debe impedir arrancar
         voz = Voz(cfg, None, None, [f"No he podido preparar la voz: {e}"], cfgmod.RAIZ)
-    estado = {"voz": False}
+    estado = {"voz": False, "micro": True}
+    estado["avisos_voz"] = queue.SimpleQueue()
     perfil = Perfil(cfgmod.DIR_DATOS / "perfil.json")
     hablante = Hablante(cfg["salida"], MotorChatterbox(cfg["salida"], cfgmod.RAIZ), Reproductor())
     voz.bloqueo_externo = hablante.esperando    # no te escucha mientras Rem habla
@@ -493,7 +582,41 @@ def main(argv=None):
     avisos += rutinas.avisos
     cerebro = Cerebro(cfg, cliente, registro, perfil, app=AppRem(hablante), rutinas=rutinas,
                       proveedor=proveedor)
+    parar_agenda = threading.Event()
+
+    def avisar(texto):
+        print(f"\n{texto}", flush=True)
+        if not cfg["personaje"].get("silencio", False):
+            if estado.get("manoslibres"):
+                estado["avisos_voz"].put(texto)
+            else:
+                hablante.decir(texto)
+
+    agenda = threading.Thread(target=registro.agenda.vigilar, daemon=True,
+                              args=(parar_agenda, avisar, lambda t: print(t, flush=True)))
+    agenda.start()
+    try:
+        if cfg["memoria"]["activada"]:
+            try:
+                cerebro.memoria = _abrir_memoria(cfg)
+            except MemoriaError as error:
+                avisos.append(str(error))
+        return _consola(cfg, avisos, cerebro, cliente, registro, acciones, plat, perfil,
+                        voz, hablante, estado)
+    finally:
+        parar_agenda.set()
+        registro.agenda.cambio.set()
+        agenda.join(timeout=1.5)
+        if cerebro.memoria is not None:
+            cerebro.memoria.close()
+        hablante.cerrar()
+
+
+def _consola(cfg, avisos, cerebro, cliente, registro, acciones, plat, perfil, voz, hablante, estado):
     sesion = Sesion(cfgmod.DIR_DATOS / "sesion.log")
+    if hasattr(hablante, "oyentes"):
+        hablante.oyentes.append(lambda e: print("  Reproduciendo...")
+                                if estado.get("manoslibres") and e.get("tipo") == "inicio" else None)
 
     print(f"Rem · {__version__}")
     for a in avisos + registro.avisos:
@@ -507,32 +630,70 @@ def main(argv=None):
             print(f"Ese modelo no está descargado. Descárgalo con: ollama pull {cerebro.modelo}")
         else:
             cfg["ollama"]["modelo"] = nombre
-            print("(Cargando el modelo en segundo plano; puedes empezar a escribir.)")
-            _precargar(cliente, cfg, sesion)
+            if cfg["ollama"].get("precargar", True):
+                print("(Cargando el modelo en segundo plano; puedes empezar a escribir.)")
+                _precargar(cliente, cfg, sesion)
     except OllamaError as e:
         print(e)
     print("Voz (tú): " + ("lista, escribe /hablar" if voz.lista else "no está lista, escribe /voz para ver qué falta"))
-    if cfg["salida"].get("activada") and hablante.estado != "no_instalada":
+    if cfg["salida"].get("activada") and cfg["salida"].get("precargar", True) and hablante.estado != "no_instalada":
         print("Voz (Rem): " + hablante.activar()[1])
     else:
         print(f"Voz (Rem): {hablante.estado} (escribe /habla on; /tts para los detalles)")
     print("Escribe /ayuda para ver los comandos.\n")
 
     while True:
-        try:
-            linea = input("Tú: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
+        automatico = estado.get("manoslibres", False)
+        if automatico:
+            try:
+                if hablante.estado == "apagada":
+                    hablante.activar()
+                while hablante.estado == "cargando":
+                    time.sleep(0.1)
+                if hablante.estado in ("error", "no_instalada", "apagada"):
+                    print("No puedo activar la voz de salida; manos libres desactivado.")
+                    estado["manoslibres"] = False
+                    continue
+                avisos_voz = estado.get("avisos_voz")
+                if avisos_voz is not None:
+                    while not avisos_voz.empty():
+                        aviso = avisos_voz.get_nowait()
+                        if not cfg["personaje"].get("silencio", False):
+                            hablante.decir(aviso)
+                while hablante.esperando():
+                    time.sleep(0.1)
+            except KeyboardInterrupt:
+                hablante.silenciar()
+                estado["manoslibres"] = False
+                print("Manos libres desactivado.")
+                continue
+            linea = "/hablar"
+        else:
+            try:
+                linea = input("Tú: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+        hablar = automatico or linea.lower() in ("/hablar", "/h") or (not linea and estado["voz"])
+        if hablar and not estado.get("micro", True):
+            print("El micrófono está desactivado; usa /micro on.")
+            continue
         if hablante.esperando():
-            hablante.silenciar()     # si hablas o escribes mientras Rem habla, se calla
-        hablar = linea.lower() in ("/hablar", "/h") or (not linea and estado["voz"])
+            if hablar:
+                print("Estoy hablando; espera a que termine o usa /silencio.")
+                continue
+            hablante.silenciar()
         if hablar:
             r, err = _escuchar(voz)
             if err:
                 print(err)
+                if automatico:
+                    estado["manoslibres"] = False
                 continue
             if r is None or r.motivo == "cancelado":
+                if automatico:
+                    estado["manoslibres"] = False
+                    print("Manos libres desactivado.")
                 continue
             if not r.texto:
                 print("  No te he entendido (o no he oído nada).")
@@ -542,8 +703,8 @@ def main(argv=None):
             linea = r.texto
         elif not linea:
             continue
-        sesion.anotar(f"Tú: {linea}")
         if linea.startswith("/") and not hablar:
+            sesion.anotar(f"Tú: {linea}")
             if (_cmd_voz(linea, voz, cfg, estado) or _cmd_habla(linea, hablante, cfg)
                     or _cmd_programar(linea, cerebro, registro)):
                 continue
@@ -551,22 +712,28 @@ def main(argv=None):
                 break
             continue
         salida = Salida(sesion)
+        if automatico:
+            print("  Procesando respuesta...")
         res = _turno(cerebro, linea, salida, hablante)
+        if not salida.turno_privado:
+            sesion.anotar(f"Tú: {linea}")
         if "e" in res:
             print(res["e"])
             sesion.anotar(f"[error] {res['e']}")
             continue
         r = res["r"]
         if r.get("cancelado"):
+            if automatico:
+                estado["manoslibres"] = False
             print("  (interrumpido)")
             sesion.anotar("[interrumpido]")
         elif not r["texto"]:
             print("Rem: (no ha dicho nada)")
-        sesion.anotar(f"Rem: {r['texto']}")
+        if not salida.turno_privado:
+            sesion.anotar(f"Rem: {r['texto']}")
         linea_m = _linea_metricas(r["metricas"])
         if linea_m:
             print(linea_m)
             sesion.anotar(linea_m.strip())
-    hablante.cerrar()
     print("¡Hasta luego!")
     return 0
