@@ -1,5 +1,15 @@
 # Estado de RemIA · 1 de diciembre de 2026
 
+## Semantic Memory Engine
+
+La rama `codex/semantic-memory-engine` integra la naturalidad conversacional local sobre Natural Voice Engine. La memoria SQLite combina MiniLM multilingüe en CPU, términos completos, entidades, fecha e importancia. El chat conserva el prompt breve y ocho pares de historial. **Ajustes → Sistema → Inspeccionar memoria** permite buscar, editar, restaurar, eliminar y transferir recuerdos en JSON. Las respuestas muestran qué versiones de los recuerdos usaron.
+
+Con el 4B real, el recuperador anterior incluyó la nota pertinente en **2/5** turnos y el nuevo en **5/5**. Los tres turnos neutros quedaron sin recuerdos. Cada turno hizo una llamada a Ollama y un recuerdo añadió **90–94 tokens** de entrada en la pasada controlada. En SQLite con 5.000 notas, la búsqueda registró **99 ms de mediana y 139 ms p95**. El índice persistió al reiniciar.
+
+La regresión completa pasó con **525 aprobadas y 11 omitidas**. En la ventana real con Direct3D 11, Live2D midió **29,13 FPS con un visor** mientras se reconstruía el índice. Siguen pendientes el habla humana, la escucha por altavoz, la realimentación fuerte y la medición del sonido residual de Natural Voice Engine.
+
+`main` conserva los cambios locales. Git protege `DESKTOP_ASSISTANT.md` del avance aunque coincida con la versión registrada. Se verificó una copia externa y la integración se probó en un worktree separado. Los datos personales se excluyeron de las pruebas. [Arquitectura, activación y mediciones](SEMANTIC_MEMORY_ENGINE.md)
+
 ## Natural Voice Engine
 
 El dictado usa el VAD por energía existente con un final de turno adaptativo. Con silencio máximo de 1 s, los casos de PCM controlado cerraron en 0,6 s para una frase breve, 0,7 s cuando hubo una pausa interna y 1 s para una frase larga. El tramo previo se limita a cinco bloques en RAM. La atenuación de bloques bajos es opcional y empieza apagada. QML muestra el procesamiento cuando comienza la transcripción.

@@ -25,15 +25,16 @@ def operar(memoria, accion, datos):
         if consulta:
             encontrados = memoria.buscar_contexto(consulta, limite=hasta + 1,
                                                   categorias=[categoria] if categoria else None,
-                                                  excluir_desactivadas=False)
+                                                  excluir_desactivadas=False, incluir_inactivos=True)
         else:
             encontrados = [r for r in todos if not categoria or categoria == r.categoria]
         return {"filas": [asdict(r) for r in encontrados[desde:hasta]], "categorias": categorias,
                 "desactivadas": desactivadas, "mas": len(encontrados) > hasta, "pagina": pagina,
-                "aviso": memoria.error_indice}
+                "aviso": (memoria.error_indice if memoria.embeddings is not None else
+                          "MiniLM sin configurar. La búsqueda usa coincidencias de palabras.")}
     if accion == "detalle":
         identificador = datos["id"]
-        fila = next((r for r in memoria.listar_recuerdos(incluir_inactivos=True) if r.id == identificador), None)
+        fila = memoria.obtener_recuerdo(identificador)
         if fila is None:
             raise MemoriaDatoInvalidoError("El recuerdo ya no está disponible.")
         return {"detalle": asdict(fila), "revisiones": memoria.revisiones(identificador),

@@ -1,10 +1,12 @@
 """Inferencia MiniLM ONNX con media enmascarada y un hilo de CPU."""
 import json
+import os
 from pathlib import Path
 import sys
 
 
 def cargar(ruta):
+    os.environ["TOKENIZERS_PARALLELISM"] = "false"
     import numpy as np
     import onnxruntime as ort
     from tokenizers import Tokenizer
@@ -15,6 +17,7 @@ def cargar(ruta):
     opciones = ort.SessionOptions()
     opciones.intra_op_num_threads = 1
     opciones.inter_op_num_threads = 1
+    opciones.enable_cpu_mem_arena = False
     sesion = ort.InferenceSession(str(ruta / "model_quint8_avx2.onnx"), opciones,
                                  providers=["CPUExecutionProvider"])
     entradas = {entrada.name for entrada in sesion.get_inputs()}

@@ -88,6 +88,8 @@ Item {
             visible: fila.conRecuerdos
             text: "Recuerdos usados"
             font.pixelSize: 12
+            palette.buttonText: Theme.violeta
+            background: Rectangle { radius: 6; color: usados.hovered ? Theme.lavanda : "transparent" }
             onClicked: fila.mostrarRecuerdos()
         }
     }

@@ -11,7 +11,8 @@ ApplicationWindow {
     readonly property bool vacia: historial.count === 0
     readonly property bool escena: rem.opcionesPersonaje.escena && (!!rem.avatarPlan.modelo || rem.opcionesPersonaje.escena_elegida)
     readonly property bool escenaVisible: escena && visible && visibility !== Window.Minimized
-    readonly property bool admitePropuesta: visible && !preferencias.opened && !confirmar.opened && !vestuario.opened && !rendimiento.opened
+    readonly property bool admitePropuesta: visible && !preferencias.opened && !confirmar.opened
+                                           && !vestuario.opened && !rendimiento.opened && !inspectorMemoria.opened
     onAdmitePropuestaChanged: if (!admitePropuesta && rem) rem.descartarPropuesta()
     onEscenaVisibleChanged: if (rem) rem.mostrarEscena(escenaVisible)
     readonly property int margen: amplia ? 24 : 16

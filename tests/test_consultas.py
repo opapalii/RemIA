@@ -153,6 +153,9 @@ class PruebasConsultas(unittest.TestCase):
             self.assertIn("Terminar la maqueta", r["texto"])
             self.assertEqual(r["acciones"][0]["fuente"], "Memoria SQLite")
             self.assertIn("fecha", r["acciones"][0]["datos"]["recuerdos"][0])
+            self.assertTrue(r["metricas"]["memoria_referencias"])
+            db.activar_categoria("pendiente", False)
+            self.assertNotIn("Terminar la maqueta", self.cerebro.responder("¿Qué proyectos tengo pendientes?")["texto"])
 
     @patch("rem.consultas_web.descargar")
     def test_web_sin_proveedor_y_con_datos_no_confiables(self, descargar_web):

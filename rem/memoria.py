@@ -98,10 +98,10 @@ def _ahora() -> str:
 
 def clave_explicita(contenido: str) -> str:
     normalizado = " ".join(contenido.casefold().split()).rstrip(".!")
-    atributo = re.fullmatch(r"mi ([\w -]{1,60}? favorit[oa]) es .+", normalizado)
+    atributo = re.fullmatch(r"mi ([\w -]{1,60}? favorit[oa]) (?:ahora )?es .+", normalizado)
     if atributo:
         return "dato:" + atributo.group(1)
-    if re.fullmatch(r"vivo en [\w -]+", normalizado):
+    if re.fullmatch(r"(?:ahora )?vivo en [\w -]+", normalizado):
         return "dato:residencia"
     mascota = re.fullmatch(r"mi (mascota|gato|gata|perro|perra) se llama .+", normalizado)
     if mascota:
@@ -318,13 +318,18 @@ class SQLiteMemoryService:
                                 datos,
                             )
                     codifico = True
+                    self._parar_indice.wait(0.012)
             except (EmbeddingError, MemoriaCerradaError, sqlite3.Error) as error:
                 self.error_indice = str(error)
 
     def _migrar_semantica(self):
         conexion = self._conexion_activa()
+        if conexion.execute("PRAGMA user_version").fetchone()[0] >= 3:
+            return
         with conexion:
             conexion.execute("BEGIN IMMEDIATE")
+            if conexion.execute("PRAGMA user_version").fetchone()[0] >= 3:
+                return
             columnas = {fila["name"] for fila in conexion.execute("PRAGMA table_info(memories)")}
             if "expires_at" not in columnas:
                 conexion.execute("ALTER TABLE memories ADD COLUMN expires_at TEXT")
@@ -340,6 +345,11 @@ class SQLiteMemoryService:
             conexion.execute("CREATE INDEX IF NOT EXISTS idx_memory_revisions ON memory_revisions(memory_id)")
             conexion.execute("CREATE TABLE IF NOT EXISTS memory_disabled_categories (category TEXT PRIMARY KEY)")
             conexion.execute("""
+                UPDATE memories SET category = CASE
+                    WHEN key LIKE 'dato:%favorit%' OR kind = 'preference' THEN 'preferencia' ELSE 'hecho' END
+                WHERE category = 'explicit' AND source = 'user' AND (key LIKE 'dato:%' OR key LIKE 'hecho:%')
+            """)
+            conexion.execute("""
                 CREATE TRIGGER IF NOT EXISTS archive_memory_revision
                 AFTER UPDATE ON memories
                 WHEN OLD.key IS NOT NEW.key OR OLD.value IS NOT NEW.value OR
@@ -353,8 +363,31 @@ class SQLiteMemoryService:
                             OLD.confidence, OLD.active, OLD.updated_at, OLD.expires_at);
                 END
             """)
-            if conexion.execute("PRAGMA user_version").fetchone()[0] < 2:
-                conexion.execute("PRAGMA user_version = 2")
+            self._consolidar_preferencias_anteriores(conexion)
+            conexion.execute("PRAGMA user_version = 3")
+
+    @staticmethod
+    def _consolidar_preferencias_anteriores(conexion):
+        anteriores = conexion.execute("""
+            SELECT * FROM memories WHERE active = 1 AND source = 'episodio' AND category = 'preferencia'
+            AND key LIKE 'preferencia:%' ORDER BY updated_at DESC, id DESC
+        """).fetchall()
+        for fila in anteriores:
+            clave = clave_explicita(fila["value"])
+            if not clave.startswith("dato:"):
+                continue
+            actual = conexion.execute("SELECT * FROM memories WHERE kind=? AND key=?",
+                                      (fila["kind"], clave)).fetchone()
+            if actual is None:
+                conexion.execute("UPDATE memories SET key=? WHERE id=?", (clave, fila["id"]))
+                continue
+            if not actual["active"] or (fila["updated_at"], fila["id"]) > (actual["updated_at"], actual["id"]):
+                conexion.execute("""
+                    UPDATE memories SET value=?, category=?, source=?, importance=?, confidence=?, active=1,
+                    updated_at=?, expires_at=? WHERE id=?
+                """, (*[fila[k] for k in ("value", "category", "source", "importance", "confidence",
+                                         "updated_at", "expires_at")], actual["id"]))
+            conexion.execute("UPDATE memories SET active=0 WHERE id=?", (fila["id"],))
 
     @staticmethod
     def _caducidad(valor):
@@ -651,7 +684,7 @@ class SQLiteMemoryService:
             raise MemoriaBaseDatosError(f"No se pudo actualizar el recuerdo: {error}") from error
 
     def buscar_contexto(self, texto, *, limite=5, categorias=None, incluir_episodios=True,
-                        excluir_desactivadas=True):
+                        excluir_desactivadas=True, incluir_inactivos=False):
         """Ordena por señales híbridas. Separa la inferencia de las lecturas SQLite."""
         consulta = terminos(texto)
         if not consulta:
@@ -675,12 +708,17 @@ class SQLiteMemoryService:
             nombres = {n.casefold() for n in entidades(texto + " " + expansion)}
             if hay_indice:
                 try:
-                    vector = normalizar_vector(proveedor.codificar([texto + " " + expansion], consulta=True)[0],
-                                               proveedor.dimension)
+                    vectores = proveedor.codificar([texto + " " + expansion], consulta=True)
+                    if len(vectores) != 1:
+                        raise EmbeddingError("Falta el embedding de la consulta.")
+                    vector = normalizar_vector(vectores[0], proveedor.dimension)
                 except EmbeddingError:
                     self._pendientes.set()
-            condiciones = ["m.active = 1", _VIGENTE]
-            parametros = [proveedor.modelo if vector else None, _ahora()]
+            condiciones = ["1 = 1"]
+            parametros = [proveedor.modelo if vector else None]
+            if not incluir_inactivos:
+                condiciones.extend(["m.active = 1", _VIGENTE])
+                parametros.append(_ahora())
             if excluir_desactivadas:
                 condiciones.append("m.category NOT IN (SELECT category FROM memory_disabled_categories)")
                 condiciones.append("m.category != 'alias'")
@@ -714,6 +752,11 @@ class SQLiteMemoryService:
         return [fila[0] for fila in self._conexion_activa().execute(
             "SELECT category FROM memory_disabled_categories ORDER BY category"
         )]
+
+    @_serializar
+    def obtener_recuerdo(self, identificador):
+        fila = self._conexion_activa().execute("SELECT * FROM memories WHERE id = ?", (identificador,)).fetchone()
+        return _fila_recuerdo(fila) if fila else None
 
     @_serializar
     def consultar_usados(self, referencias):
@@ -761,7 +804,7 @@ class SQLiteMemoryService:
             if all(actual[k] == fila[k] for k in campos):
                 return True
             try:
-                conexion.execute(
+                cursor = conexion.execute(
                     """UPDATE memories SET key=?, value=?, category=?, source=?, importance=?, confidence=?,
                        active=?, expires_at=?, updated_at=? WHERE id=? AND updated_at=?""",
                     (*[fila[k] for k in campos], _ahora(), identificador, actual["updated_at"]),
@@ -769,7 +812,7 @@ class SQLiteMemoryService:
             except sqlite3.IntegrityError as error:
                 raise MemoriaDatoInvalidoError("La revisión entra en conflicto con otro recuerdo.") from error
         self._pendientes.set()
-        return True
+        return cursor.rowcount == 1
 
     @_serializar
     def exportar(self):

@@ -21,10 +21,24 @@ Dialog {
     property string mensaje: ""
     anchors.centerIn: parent
     width: Math.min(640, parent.width - 30)
-    height: Math.min(665, parent.height - 30)
+    height: Math.min(620, parent.height - 30)
     title: filaTurno >= 0 ? "Recuerdos usados en la respuesta" : "Memoria local"
     modal: true
-    standardButtons: Dialog.Close
+    focus: true
+    header: null
+    padding: 18
+    palette.window: "#faf8ff"
+    palette.windowText: Theme.tinta
+    palette.text: Theme.tinta
+    palette.base: "white"
+    palette.placeholderText: Theme.secundaria
+    palette.button: Theme.lavanda
+    palette.buttonText: Theme.tinta
+    palette.highlight: Theme.lavanda
+    palette.highlightedText: Theme.tinta
+    palette.mid: Theme.borde
+    background: Rectangle { radius: 21; color: "#faf8ff"; border.color: Theme.borde }
+    Overlay.modal: Rectangle { color: "#79251b46" }
 
     function abrir(fila) {
         if (rem.memoriaOcupada)
@@ -41,7 +55,9 @@ Dialog {
             buscar(0)
     }
 
-    function buscar(destino) {
+    function buscar(destino, mantenerMensaje = false) {
+        if (!mantenerMensaje)
+            mensaje = ""
         detalle = null
         narrativa = null
         rem.operarMemoria("buscar", {
@@ -55,7 +71,8 @@ Dialog {
         function onMemoriaResultado(r) {
             if (!inspector.visible)
                 return
-            inspector.mensaje = r.error || r.mensaje || ""
+            if (r.error || r.mensaje)
+                inspector.mensaje = r.error || r.mensaje
             if (r.error)
                 return
             if (r.accion === "buscar") {
@@ -66,7 +83,7 @@ Dialog {
                 inspector.filas = r.filas
                 inspector.pagina = r.pagina
                 inspector.mas = r.mas
-                if (r.aviso)
+                if (r.aviso && !inspector.mensaje)
                     inspector.mensaje = "Índice semántico: " + r.aviso
             } else if (r.accion === "detalle") {
                 inspector.detalle = r.detalle
@@ -82,13 +99,27 @@ Dialog {
             } else if (r.accion === "narrativa") {
                 inspector.narrativa = r.narrativa
             } else if (["actualizar", "borrar", "restaurar", "categoria", "importar"].includes(r.accion)) {
-                inspector.buscar(0)
+                inspector.buscar(0, true)
             }
         }
     }
 
     contentItem: ColumnLayout {
-        spacing: 8
+        spacing: 10
+
+        RowLayout {
+            Layout.fillWidth: true
+            Label {
+                Layout.fillWidth: true
+                text: inspector.title
+                color: Theme.tinta
+                font.family: Theme.titular
+                font.bold: true
+                font.pixelSize: 24
+                wrapMode: Text.Wrap
+            }
+            CommandButton { text: "Cerrar"; glyph: "cerrar"; cuadrado: true; onClicked: inspector.close() }
+        }
 
         Label {
             Layout.fillWidth: true
@@ -96,6 +127,7 @@ Dialog {
             text: inspector.rem.memoriaOcupada ? "Procesando…" : inspector.mensaje
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
+            color: Theme.secundaria
         }
 
         ColumnLayout {
@@ -140,14 +172,20 @@ Dialog {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                spacing: 2
+                spacing: 4
                 model: inspector.filas
                 ScrollBar.vertical: ScrollBar {}
                 delegate: ItemDelegate {
                     id: resumen
                     required property var modelData
                     width: lista.width - 12
+                    padding: 12
                     text: modelData.categoria + " · " + modelData.valor.slice(0, 140)
+                    background: Rectangle {
+                        radius: 9
+                        color: resumen.hovered || resumen.visualFocus ? Theme.lavanda : "white"
+                        border.color: Theme.borde
+                    }
                     contentItem: Label {
                         text: resumen.text
                         textFormat: Text.PlainText
@@ -202,6 +240,7 @@ Dialog {
                     textFormat: TextEdit.PlainText
                     wrapMode: TextEdit.Wrap
                     Accessible.name: "Contenido del recuerdo"
+                    background: Rectangle { radius: 8; color: "white"; border.color: Theme.borde }
                 }
                 RowLayout {
                     Label { text: "Categoría" }
@@ -308,6 +347,7 @@ Dialog {
         anchors.centerIn: parent
         modal: true
         title: "¿Eliminar este recuerdo y sus revisiones?"
+        background: Rectangle { radius: 12; color: "#faf8ff"; border.color: Theme.borde }
         standardButtons: Dialog.Yes | Dialog.No
         onOpened: standardButton(Dialog.No).forceActiveFocus()
         onAccepted: inspector.rem.operarMemoria("borrar", {

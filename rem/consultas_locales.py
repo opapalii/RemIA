@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .consultas import ConsultaError, Herramienta, esquema, texto
 from .herramientas import DIAS, MESES, Resultado
+from .memoria import SQLiteMemoryService
 from .texto import sin_acentos
 
 _ZONAS = {"madrid": "Europe/Madrid", "barcelona": "Europe/Madrid",
@@ -145,17 +146,24 @@ def memoria_guardada(a, servicio, cfg):
     if servicio is None or not cfg.get("memoria", {}).get("activada"):
         raise ConsultaError("Activa la memoria en Ajustes para consultar tus recuerdos.")
     categoria = a["categoria"]
+    sqlite = isinstance(servicio, SQLiteMemoryService)
+    if sqlite and categoria in servicio.categorias_desactivadas():
+        return _resultado("Esa categoría está desactivada en el chat.", recuerdos=[])
+    filtros = {"excluir_desactivadas": True} if sqlite else {}
     recuerdos = servicio.buscar_recuerdos(categoria, categorias=[categoria], limite=6,
-                                          incluir_episodios=cfg.get("personaje", {}).get("episodios", False))
+                                          incluir_episodios=cfg.get("personaje", {}).get("episodios", False),
+                                          **filtros)
     if categoria == "preferencia" and not recuerdos:
-        recuerdos = servicio.listar_recuerdos(tipo="preference", incluir_episodios=False)[:6]
+        recuerdos = servicio.listar_recuerdos(tipo="preference", incluir_episodios=False,
+                                              **filtros)[:6]
     if not recuerdos:
         return _resultado("No encuentro recuerdos guardados de ese tipo.", recuerdos=[])
     datos = []
     for r in recuerdos:
         dia = datetime.fromisoformat(r.actualizado_en).date()
         antiguo = (datetime.now(timezone.utc).date() - dia).days >= 30
-        datos.append(dict(texto=r.valor, fecha=dia.isoformat(), posiblemente_desactualizado=antiguo))
+        datos.append(dict(texto=r.valor, fecha=dia.isoformat(), posiblemente_desactualizado=antiguo,
+                          id=getattr(r, "id", None), actualizado_en=r.actualizado_en))
     lineas = [f"• {r['texto']} (guardado el {r['fecha']}"
               + (", puede estar desactualizado" if r["posiblemente_desactualizado"] else "") + ")." for r in datos]
     return _resultado("En tus recuerdos guardados figura lo siguiente.\n" + "\n".join(lineas), recuerdos=datos)

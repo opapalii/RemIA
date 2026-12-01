@@ -151,6 +151,9 @@ class PruebasConfig(unittest.TestCase):
                 "activada": False,
                 "ruta": "memoria.sqlite3",
                 "max_recuerdos_prompt": 5,
+                "max_tokens_prompt": 768,
+                "embeddings_python": "",
+                "embeddings_modelo": "",
                 "recuperar_contexto": True,
             },
         )
@@ -163,6 +166,9 @@ class PruebasConfig(unittest.TestCase):
                 "activada": True,
                 "ruta": "privada/rem.sqlite3",
                 "max_recuerdos_prompt": 2,
+                "max_tokens_prompt": 360,
+                "embeddings_python": "python/local",
+                "embeddings_modelo": "modelos/minilm",
                 "recuperar_contexto": False,
             },
         }), encoding="utf-8")
@@ -170,6 +176,9 @@ class PruebasConfig(unittest.TestCase):
         self.assertEqual(avisos, [])
         self.assertTrue(cfg["memoria"]["activada"])
         self.assertEqual(cfg["memoria"]["max_recuerdos_prompt"], 2)
+        self.assertEqual(cfg["memoria"]["max_tokens_prompt"], 360)
+        self.assertEqual(cfg["memoria"]["embeddings_python"], "python/local")
+        self.assertEqual(cfg["memoria"]["embeddings_modelo"], "modelos/minilm")
         self.assertFalse(cfg["memoria"]["recuperar_contexto"])
         self.assertEqual(config.ruta_memoria(cfg, self.ruta.parent),
                          self.ruta.parent / "privada" / "rem.sqlite3")

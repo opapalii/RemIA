@@ -37,9 +37,9 @@ class MiniLM:
     dimension = 384
 
     def __init__(self, python, ruta):
-        ruta = Path(ruta).resolve()
+        ruta = Path(ruta).expanduser().resolve()
         self._comando = [
-            str(Path(python).resolve()), "-u", str(Path(__file__).with_name("trabajador_embeddings.py")),
+            str(Path(python).expanduser().resolve()), "-u", str(Path(__file__).with_name("trabajador_embeddings.py")),
             str(ruta),
         ]
         huella = [str(ruta)]
@@ -75,7 +75,8 @@ class MiniLM:
                 self._proceso = subprocess.Popen(
                     self._comando, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, encoding="utf-8",
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                    creationflags=(subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+                                   if os.name == "nt" else 0),
                 )
                 self._respuestas = Queue()
                 Thread(target=self._leer, args=(self._proceso, self._respuestas), daemon=True).start()

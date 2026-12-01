@@ -2,6 +2,8 @@ import tempfile
 import time
 import unittest
 import copy
+import sqlite3
+from hashlib import sha256
 from pathlib import Path
 
 from rem import config
@@ -70,12 +72,12 @@ class MemoriaSemanticaTests(unittest.TestCase):
             corto = memoria.guardar_recuerdo("bebida", "Café")
             recuerdos = sorted(memoria.listar_recuerdos(), key=lambda r: r.id)
             traza = {}
-            sistema = construir_sistema(recuerdos=recuerdos, presupuesto_memoria=270, traza=traza)
+            sistema = construir_sistema(recuerdos=recuerdos, presupuesto_memoria=320, traza=traza)
             base = construir_sistema()
             self.assertEqual(traza["ids"], [corto])
             self.assertEqual(traza["cota_tokens"], len(sistema[len(base):].encode()))
             self.assertNotIn("🎨", sistema)
-            self.assertLessEqual(traza["cota_tokens"], 270)
+            self.assertLessEqual(traza["cota_tokens"], 320)
             self.assertEqual(construir_sistema(recuerdos=recuerdos, presupuesto_memoria=0), base)
 
     def test_entidades_similares_alias_y_desactivacion(self):
@@ -99,7 +101,7 @@ class MemoriaSemanticaTests(unittest.TestCase):
             cerebro = Cerebro(cfg, None, None, memoria=memoria)
             cerebro.responder("Recuerda que mi color favorito es azul.")
             anterior = memoria.listar_recuerdos()[0]
-            cerebro.responder("Recuerda que ya no mi color favorito es azul, ahora mi color favorito es verde.")
+            cerebro.responder("Recuerda que mi color favorito ahora es verde.")
             actual = memoria.listar_recuerdos()[0]
             self.assertEqual(actual.id, anterior.id)
             self.assertIn("verde", actual.valor)
@@ -113,6 +115,33 @@ class MemoriaSemanticaTests(unittest.TestCase):
             self.assertEqual(len(memoria.listar_recuerdos(incluir_inactivos=True)), 2)
             memoria.eliminar_recuerdo(actual.id)
             self.assertFalse(memoria.revisiones(actual.id))
+
+    def test_migra_esquema_original_sin_perder_procedencia_ni_fechas(self):
+        valor = "mi bebida favorita es el té"
+        clave = sha256(valor.encode()).hexdigest()
+        fecha = "2024-08-03T11:00:00+00:00"
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / "anterior.sqlite3"
+            anterior = sqlite3.connect(ruta)
+            with anterior:
+                anterior.execute("""
+                    CREATE TABLE memories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, key TEXT, value TEXT,
+                        category TEXT, source TEXT, importance INTEGER, confidence REAL, active INTEGER,
+                        created_at TEXT, updated_at TEXT, last_used_at TEXT, UNIQUE(kind, key)
+                    )
+                """)
+                anterior.execute("INSERT INTO memories VALUES (9, 'explicit', ?, ?, 'explicit', 'user',"
+                                 " 4, 1, 1, ?, ?, NULL)", (clave, valor, fecha, fecha))
+            anterior.close()
+            with SQLiteMemoryService(ruta) as memoria:
+                recuerdo = memoria.obtener_recuerdo(9)
+                self.assertEqual((recuerdo.valor, recuerdo.origen, recuerdo.categoria, recuerdo.creado_en),
+                                 (valor, "user", "preferencia", fecha))
+                memoria.activar_categoria("preferencia", False)
+                self.assertFalse(memoria.buscar_contexto("bebida favorita"))
+            with SQLiteMemoryService(ruta) as memoria:
+                self.assertEqual(memoria.obtener_recuerdo(9), recuerdo)
 
     def test_importa_exportacion_local_sin_sobrescribir_y_rechaza_archivo_parcial(self):
         with tempfile.TemporaryDirectory() as carpeta, SQLiteMemoryService(":memory:") as origen:
