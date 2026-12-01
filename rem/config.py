@@ -134,7 +134,9 @@ PREDETERMINADA = {
         "faster_python": str(RAIZ_RECURSOS / ".venv" / "stt" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")),
         "faster_modelo": str(RAIZ_RECURSOS / ".venv" / "stt-modelo" / "base"),
         "umbral": 0,            # 0 = automático (ruido de fondo x 3)
-        "silencio_s": 1.0,      # segundos de pausa para dar la frase por terminada
+        "silencio_s": 1.0,      # pausa máxima para dar la frase por terminada
+        "fin_adaptativo": True,
+        "atenuar_ruido": False, # atenúa los bloques bajos; desactivado por defecto
         "espera_voz_s": 8.0,    # máximo esperando a que empieces a hablar
         "max_s": 20.0,          # duración máxima de una frase
         "whisper": {

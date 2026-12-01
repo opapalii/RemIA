@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import wave
+from collections import deque
 from dataclasses import dataclass
 
 from . import ErrorVoz
@@ -78,10 +79,15 @@ class Detector:
     MIN_UMBRAL = 250
 
     def __init__(self, bloque_s=BLOQUE_S, umbral=0, silencio_s=1.0, espera_voz_s=8.0, max_s=20.0,
-                 calibracion_s=0.4):
+                 calibracion_s=0.4, fin_adaptativo=False):
         self.umbral_fijo = umbral
         self.umbral = float(umbral)
         self.n_silencio = max(1, round(silencio_s / bloque_s))
+        self.n_silencio_breve = max(1, math.ceil(self.n_silencio * 0.6))
+        self.n_margen = math.ceil(0.2 / bloque_s)
+        self.n_frase_larga = math.ceil(3 / bloque_s)
+        self.fin_adaptativo = fin_adaptativo
+        self._pausa_interna = 0
         self.max_espera = int(espera_voz_s / bloque_s)
         self.max_bloques = int(max_s / bloque_s)
         self.n_calib = max(1, round(calibracion_s / bloque_s))
@@ -107,10 +113,14 @@ class Detector:
                 self.estado = "sin_voz"
         elif self.estado == "hablando":
             if nivel >= self.umbral * 0.7:
+                self._pausa_interna = max(self._pausa_interna, self._silencio)
                 self._silencio, self.ultimo_voz = 0, self.n
             else:
                 self._silencio += 1
-            if self._silencio >= self.n_silencio:
+            limite = self.n_silencio
+            if self.fin_adaptativo and self.ultimo_voz - self.inicio < self.n_frase_larga:
+                limite = min(limite, max(self.n_silencio_breve, self._pausa_interna + self.n_margen))
+            if self._silencio >= limite:
                 self.estado = "fin"
             elif self.n - self.inicio >= self.max_bloques:
                 self.estado = "max"
@@ -119,28 +129,46 @@ class Detector:
 
 def _bucle(leer_bloque, cfg, cancelacion, al_estado):
     det = Detector(umbral=cfg.get("umbral", 0), silencio_s=cfg.get("silencio_s", 1.0),
-                   espera_voz_s=cfg.get("espera_voz_s", 8.0), max_s=cfg.get("max_s", 20.0))
+                   espera_voz_s=cfg.get("espera_voz_s", 8.0), max_s=cfg.get("max_s", 20.0),
+                   fin_adaptativo=cfg.get("fin_adaptativo", False))
+    margen = 3
+    prerrollo = deque(maxlen=margen + 2)
     bloques, previo, ultimo_dato = [], None, time.monotonic()
+    atenuar = cfg.get("atenuar_ruido", False)
     while True:
         if cancelacion is not None and cancelacion.cancelada:
             return Grabacion(motivo="cancelado")
         bloque = leer_bloque()
+        if cancelacion is not None and cancelacion.cancelada:
+            return Grabacion(motivo="cancelado")
         if bloque is None:
             if time.monotonic() - ultimo_dato > 3:
                 raise ErrorVoz("El micrófono no envía audio. ¿Está silenciado o desconectado?")
             continue
         ultimo_dato = time.monotonic()
-        bloques.append(bloque)
-        estado = det.alimentar(rms(bloque))
+        nivel = rms(bloque)
+        estado = det.alimentar(nivel)
+        if atenuar and nivel < det.umbral * 0.7:
+            muestras = array.array("h", (x // 4 for x in _muestras(bloque)))
+            if sys.byteorder == "big":
+                muestras.byteswap()
+            bloque = muestras.tobytes()
+        if bloques:
+            bloques.append(bloque)
+        else:
+            prerrollo.append(bloque)
+            if estado == "hablando":
+                bloques = list(prerrollo)
+                prerrollo.clear()
         if estado != previo and al_estado:
             al_estado(estado)
         previo = estado
         if estado == "sin_voz":
-            return Grabacion(motivo="sin_voz", duracion_s=len(bloques) * BLOQUE_S, umbral=det.umbral)
+            return Grabacion(motivo="sin_voz", duracion_s=det.n * BLOQUE_S, umbral=det.umbral)
         if estado in ("fin", "max"):
-            ini = max(0, det.inicio - 3)
-            fin = min(len(bloques), det.ultimo_voz + 3)  # un poco de margen a cada lado
-            return Grabacion(b"".join(bloques[ini:fin]), estado, (fin - ini) * BLOQUE_S, det.umbral)
+            sobrantes = max(0, det.n - det.ultimo_voz - margen)
+            conservados = len(bloques) - sobrantes
+            return Grabacion(b"".join(bloques[:conservados]), estado, conservados * BLOQUE_S, det.umbral)
 
 
 # ------------------------------------------------------------------ sounddevice

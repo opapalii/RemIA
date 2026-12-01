@@ -1,5 +1,15 @@
 # Estado de RemIA · 1 de diciembre de 2026
 
+## Natural Voice Engine · Fase 1
+
+El dictado usa el VAD por energía existente con un final de turno adaptativo. Con silencio máximo de 1 s, los casos de PCM controlado cerraron en 0,6 s para una frase breve, 0,7 s cuando hubo una pausa interna y 1 s para una frase larga. El tramo previo se limita a cinco bloques en RAM. La atenuación de bloques bajos es opcional y empieza apagada. QML muestra el procesamiento cuando comienza la transcripción.
+
+Con el 4B y Kokoro residentes, seis turnos por versión y las mismas frases y semillas, el primer fragmento pasó de 3,11 a 3,02 s, el primer audio de 3,79 a 3,53 s y el texto completo de 6,35 a 6,48 s. Ambas pasadas quedaron por encima del objetivo de 1,7 s al primer audio. El banco parte del texto y simula la reproducción. Se comprobó la transferencia PCM de entrada y salida de los dispositivos predeterminados. La audición por altavoz, el reconocimiento de habla humana y la interrupción durante el TTS quedan pendientes.
+
+La regresión completa en una copia que combinó el estado local con el parche de voz ejecutó 520 pruebas en 114,4 s, con **509 aprobadas y 11 omitidas**. WebEngine emitió avisos de contexto gráfico durante la suite sin pantalla. La ventana real de prueba registró **29,97 FPS de Live2D** y 32,30 FPS presentados por Qt durante una consulta controlada de tres segundos, con un solo visor activo.
+
+La fase se desarrolla en `codex/natural-voice-engine` sobre `c58c769`. La prueba en seco de integración detectó que un avance de `main` sobrescribiría `DESKTOP_ASSISTANT.md` sin seguimiento. [Plan y mediciones](NATURAL_VOICE_ENGINE.md)
+
 ## Asistente de escritorio
 
 **Ajustes → Acciones** reúne los permisos, los alias, las aplicaciones autorizadas, la agenda y las rutinas. El registro ejecuta acciones de Windows a partir de órdenes directas y devuelve el resultado de cada paso. Ollama solo puede solicitar consultas ofrecidas. Los recordatorios, temporizadores y tareas explícitas se guardan en SQLite. El modo no molestar conserva los avisos en el chat y silencia sus interrupciones.

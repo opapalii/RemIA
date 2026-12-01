@@ -1145,9 +1145,7 @@ class Ventana(QObject):
         self.mostrar_estado('Escuchando…', 'escuchando')
 
         def progreso(estado):
-            if estado in ('esperando', 'hablando'):
-                self.s.estado.emit('Escuchando…', 'escuchando')
-            else:
+            if estado == 'procesando' and not cancelacion.cancelada:
                 self.s.estado.emit('Procesando audio…', 'pensando')
 
         def trabajo():

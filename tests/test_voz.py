@@ -18,7 +18,7 @@ from rem import cli, config
 from rem.ollama import Cancelacion
 from rem.voz import ErrorVoz
 from rem.voz.audio import (BLOQUE_BYTES, Detector, Grabacion, GrabadoraProceso, GrabadoraSD,
-                           a_16k_mono, elegir_grabadora, escribir_wav, rms)
+                           _bucle, a_16k_mono, elegir_grabadora, escribir_wav, rms)
 from rem.voz.servicio import Escucha, Voz
 from rem.voz.whisper import ReconocedorWhisper, limpiar_transcripcion
 from rem.voz.faster import ReconocedorFaster
@@ -78,6 +78,35 @@ class PruebasDetector(unittest.TestCase):
         d = self.correr([10] * 5 + [4000] * 3 + [10] * 3 + [4000] * 3 + [10] * 20, silencio_s=1.0)
         self.assertEqual(d.ultimo_voz, 14)
         self.assertEqual(self.correr([10] * 5 + [4000] * 200, max_s=1.0).estado, "max")
+
+    def test_fin_adaptativo_reserva_mas_tiempo_segun_la_frase(self):
+        casos = [
+            ([4000] * 8, 6),
+            ([4000] * 5 + [10] * 5 + [4000] * 3, 7),
+            ([4000] * 30, 10),
+        ]
+        for frase, espera in casos:
+            with self.subTest(bloques=len(frase)):
+                d = self.correr([10] * 5 + frase + [10] * 12, fin_adaptativo=True)
+                self.assertEqual((d.estado, d.n - d.ultimo_voz), ("fin", espera))
+
+    def test_prerrollo_y_atenuacion_de_ruido_sin_modificar_la_voz(self):
+        plan = [bloque(100)] * 15 + [bloque(4000)] * 8 + [bloque(100)] * 10
+        sin_filtro = _bucle(iter(plan).__next__, CFG, None, None)
+        filtrado = _bucle(iter(plan).__next__, dict(CFG, atenuar_ruido=True), None, None)
+        self.assertEqual(sin_filtro.pcm, b"".join(plan[12:26]))
+        self.assertEqual(filtrado.pcm, bloque(25) * 3 + bloque(4000) * 8 + bloque(25) * 3)
+
+    def test_cancelacion_durante_lectura_descarta_el_bloque(self):
+        cancelacion = Cancelacion()
+        estados = []
+
+        def leer():
+            cancelacion.cancelar()
+            return bloque(100)
+
+        rec = _bucle(leer, CFG, cancelacion, estados.append)
+        self.assertEqual((rec.motivo, rec.pcm, estados), ("cancelado", b"", []))
 
 
 def script_audio(pre, habla, post):

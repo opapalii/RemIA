@@ -91,6 +91,8 @@ class Voz:
             return Escucha("", rec.motivo if rec.motivo != "fin" else "sin_voz", t1 - t0)
         if al_estado:
             al_estado("procesando")
+        if cancelacion and cancelacion.cancelada:
+            return Escucha(motivo="cancelado", grabacion_s=t1 - t0)
         if hasattr(self.reconocedor, "transcribir_pcm"):
             texto = self.reconocedor.transcribir_pcm(rec.pcm, cancelacion)
         else:
@@ -104,4 +106,6 @@ class Voz:
                     os.unlink(ruta)
                 except OSError:
                     pass
+        if cancelacion and cancelacion.cancelada:
+            return Escucha(motivo="cancelado", grabacion_s=t1 - t0)
         return Escucha(texto, rec.motivo, t1 - t0, time.perf_counter() - t1)
