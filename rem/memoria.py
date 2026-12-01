@@ -16,6 +16,7 @@ import sqlite3
 from typing import List, Optional, Sequence
 
 from .embeddings import EmbeddingError, normalizar_vector
+from .recuperacion import relevancia, terminos
 
 
 class MemoriaError(Exception):
@@ -551,6 +552,50 @@ class SQLiteMemoryService:
         except sqlite3.Error as error:
             conexion.rollback()
             raise MemoriaBaseDatosError(f"No se pudo actualizar el recuerdo: {error}") from error
+
+    def buscar_contexto(self, texto, *, limite=5, categorias=None, incluir_episodios=True):
+        """Ordena por señales híbridas. Separa la inferencia de las lecturas SQLite."""
+        consulta = terminos(texto)
+        if not consulta:
+            return []
+        proveedor = self.embeddings
+        vector = None
+        try:
+            with self._lock:
+                hay_indice = proveedor is not None and self._conexion_activa().execute(
+                    "SELECT 1 FROM memory_embeddings WHERE model = ? LIMIT 1", (proveedor.modelo,)
+                ).fetchone()
+            if hay_indice:
+                try:
+                    vector = normalizar_vector(proveedor.codificar([texto], consulta=True)[0], proveedor.dimension)
+                except EmbeddingError:
+                    self._pendientes.set()
+            condiciones = ["m.active = 1"]
+            parametros = [proveedor.modelo if vector else None]
+            if not incluir_episodios:
+                condiciones.append("m.source != 'episodio'")
+            if categorias:
+                condiciones.append("m.category IN (" + ", ".join("?" for _ in categorias) + ")")
+                parametros.extend(categorias)
+            with self._lock:
+                filas = self._conexion_activa().execute(
+                    """SELECT m.*, e.vector FROM memories m LEFT JOIN memory_embeddings e
+                       ON e.memory_id = m.id AND e.model = ? WHERE """ + " AND ".join(condiciones),
+                    parametros,
+                ).fetchall()
+        except sqlite3.Error as error:
+            raise MemoriaBaseDatosError(f"No se pudieron recuperar recuerdos: {error}") from error
+        resultados = []
+        ahora = datetime.now(timezone.utc)
+        for fila in filas:
+            documento = array("f")
+            if vector and fila["vector"] and len(fila["vector"]) == len(vector) * documento.itemsize:
+                documento.frombytes(fila["vector"])
+            peso = relevancia(fila, consulta, vector, documento, ahora)
+            if peso:
+                resultados.append((peso, fila["updated_at"], fila["id"], fila))
+        resultados.sort(reverse=True)
+        return [_fila_recuerdo(fila) for _, _, _, fila in resultados[:limite]]
 
     @_serializar
     def eliminar_recuerdo(self, identificador: int) -> bool:
