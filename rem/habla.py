@@ -29,14 +29,19 @@ class ErrorHabla(Exception):
 
 def envolvente_rms(ruta, paso_s=0.02):
     """Volumen del audio cada paso_s segundos, entre 0 y 1: lo que mueve la boca del avatar."""
+    env, _ = _analizar_audio(ruta, paso_s)
+    return env, paso_s
+
+
+def _analizar_audio(ruta, paso_s, eco=False):
     try:
         with wave.open(str(ruta), "rb") as w:
             n, sr, ancho, canales = w.getnframes(), w.getframerate(), w.getsampwidth(), w.getnchannels()
             crudo = w.readframes(n)
     except (OSError, EOFError, wave.Error):
-        return [], paso_s
+        return [], []
     if ancho != 2 or not crudo:
-        return [], paso_s
+        return [], []
     datos = array.array("h")
     datos.frombytes(crudo[:len(crudo) - len(crudo) % 2])
     if sys.byteorder == "big":
@@ -47,7 +52,8 @@ def envolvente_rms(ruta, paso_s=0.02):
         ventana = datos[i:i + paso]
         valores.append(math.sqrt(sum(v * v for v in ventana) / len(ventana)) / 32768.0 if ventana else 0.0)
     pico = sorted(valores)[int(len(valores) * 0.95)] if valores else 0.0
-    return ([min(1.0, v / pico) if pico > 1e-4 else 0.0 for v in valores]), paso_s
+    referencia = Eco.preparar(datos, sr, canales) if eco else []
+    return [min(1.0, v / pico) if pico > 1e-4 else 0.0 for v in valores], referencia
 
 
 class MotorChatterbox:
@@ -264,13 +270,14 @@ class Reproductor:
     def nombre(self):
         return os.path.basename(self.comando[0]) if self.comando else "ninguno"
 
-    def reproducir(self, ruta, *, cancelacion=None, al_inicio=None):
+    def reproducir(self, ruta, *, cancelacion=None, al_inicio=None, duracion=None):
         """True si ha sonado entera; False si se paró o falló."""
         if self.comando == ["winsound"]:
             try:
                 import winsound
-                with wave.open(str(ruta), "rb") as audio:
-                    duracion = audio.getnframes() / max(audio.getframerate(), 1)
+                if duracion is None:
+                    with wave.open(str(ruta), "rb") as audio:
+                        duracion = audio.getnframes() / max(audio.getframerate(), 1)
                 with self._lock:
                     if cancelacion and cancelacion.is_set():
                         return False
@@ -559,13 +566,20 @@ class Hablante:
             except ErrorHabla as e:
                 self._fallo(epoca, str(e))
                 continue
+            if epoca != self._epoca:
+                self._borrar(ruta)
+                continue
+            marca = time.monotonic()
+            env, senal = _analizar_audio(ruta, .02, self.escucha)
+            preparacion = time.monotonic() - marca
             while True:
                 with self._lock:
                     if not self._hilos_vivos or epoca != self._epoca:
                         self._borrar(ruta)
                         break
                     try:
-                        self._audio_q.put_nowait((epoca, texto, ruta, dur, gen_s, pauta, turno))
+                        self._audio_q.put_nowait((epoca, texto, ruta, dur, gen_s, pauta, turno,
+                                                 env, senal, preparacion))
                         break
                     except queue.Full:
                         pass
@@ -576,14 +590,12 @@ class Hablante:
             item = self._audio_q.get()
             if item is None:
                 break
-            epoca, texto, ruta, dur, gen_s, pauta, turno = item
+            epoca, texto, ruta, dur, gen_s, pauta, turno, env, senal, preparacion = item
             with self._lock:
                 if epoca != self._epoca:
                     self._borrar(ruta)
                     continue
                 detener = self._stop_audio
-            env, paso = envolvente_rms(ruta)
-            senal = Eco.preparar(ruta) if self.escucha else []
             if detener.is_set():
                 self._borrar(ruta)
                 continue
@@ -595,11 +607,13 @@ class Hablante:
                     ahora = time.monotonic()
                     if senal:
                         self.eco.iniciar(senal, ahora)
-                self.avisar({"tipo": "inicio", "texto": texto, "envolvente": env, "paso_s": paso,
-                             "duracion_s": dur, "t0": ahora, "pauta": pauta, "turno": turno, "epoca": epoca})
+                self.avisar({"tipo": "inicio", "texto": texto, "envolvente": env, "paso_s": .02,
+                             "duracion_s": dur, "t0": ahora, "pauta": pauta, "turno": turno, "epoca": epoca,
+                             "generar_s": gen_s, "preparacion_s": preparacion, "arranque_s": ahora - arranque})
 
+            arranque = time.monotonic()
             if isinstance(self.rep, Reproductor):
-                ok = self.rep.reproducir(ruta, cancelacion=detener, al_inicio=inicio)
+                ok = self.rep.reproducir(ruta, cancelacion=detener, al_inicio=inicio, duracion=dur or None)
             else:
                 inicio()
                 ok = not detener.is_set() and self.rep.reproducir(ruta)

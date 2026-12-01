@@ -102,7 +102,12 @@ Popup {
                 columnSpacing: 7
                 Medida { etiqueta: "Primer audio"; valor: panel.numero(panel.datos.audio, " s") }
                 Medida { etiqueta: "Primer token"; valor: panel.numero(panel.datos.token, " s") }
+                Medida { etiqueta: "Primer fragmento"; valor: panel.numero(panel.datos.fragmento, " s") }
+                Medida { etiqueta: "Final de voz (VAD)"; valor: panel.numero(panel.datos.vad, " s") }
                 Medida { etiqueta: "Transcripción"; valor: panel.numero(panel.datos.stt, " s") }
+                Medida { etiqueta: "Síntesis del primer fragmento"; valor: panel.numero(panel.datos.tts, " s") }
+                Medida { etiqueta: "Preparación del PCM"; valor: panel.numero(panel.datos.preparacion_audio, " s") }
+                Medida { etiqueta: "Arranque del reproductor"; valor: panel.numero(panel.datos.reproduccion, " s") }
                 Medida { etiqueta: "Tiempo de respuesta"; valor: panel.numero(panel.datos.respuesta, " s") }
                 Medida { etiqueta: "CPU de RemIA y sus procesos"; valor: panel.numero(panel.datos.cpu, " % de un núcleo") }
                 Medida { etiqueta: "RAM de RemIA y sus procesos"; valor: panel.numero(panel.datos.ram, " MiB") }

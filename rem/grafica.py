@@ -54,7 +54,6 @@ class Senales(QObject):
     fin_captura = Signal()
     expresion = Signal(object)
     metricas = Signal(object)
-    reconocimiento = Signal(float)
     consulta = Signal(object)
     agenda = Signal(str, bool)
 
@@ -169,7 +168,6 @@ class Ventana(QObject):
         self.s.expresion.connect(self._expresion_texto)
         self._rendimiento = Rendimiento(self)
         self.s.metricas.connect(self._metricas_turno)
-        self.s.reconocimiento.connect(lambda segundos: self._rendimiento.latencia('stt', segundos))
         self.hablante.oyentes.append(self.evento_voz)
         for aviso in avisos:
             self.chat.agregar('Aviso', aviso)
@@ -781,6 +779,7 @@ class Ventana(QObject):
     @Slot(object)
     def _metricas_turno(self, metricas):
         self._rendimiento.latencia('token', metricas.get('primer_token_s'))
+        self._rendimiento.latencia('fragmento', metricas.get('primer_fragmento_s'))
         self._rendimiento.latencia('respuesta', metricas.get('total_s'))
 
     @Slot(str, bool)
@@ -807,6 +806,9 @@ class Ventana(QObject):
             if self._turno_audio is not None and evento.get('turno') == self._turno_audio and not self._primer_audio:
                 self._primer_audio = True
                 self._rendimiento.latencia('audio', evento['t0'] - self._turno_audio)
+                self._rendimiento.latencia('tts', evento.get('generar_s'))
+                self._rendimiento.latencia('preparacion_audio', evento.get('preparacion_s'))
+                self._rendimiento.latencia('reproduccion', evento.get('arranque_s'))
             self.fraseReproducida.emit(evento.get('texto', ''))
             self._pausa_expresion.stop()
             self._mostrar_pauta(evento.get('pauta'))
@@ -995,7 +997,8 @@ class Ventana(QObject):
         cancelacion = self.cancelacion = Cancelacion()
         turno = self._turno_audio = time.monotonic()
         self._primer_audio = False
-        self._rendimiento.latencia('audio', None)
+        for dato in ('audio', 'tts', 'preparacion_audio', 'reproduccion'):
+            self._rendimiento.latencia(dato, None)
         self.chat.iniciar_turno(texto)
         modo = 'gaming' if perfil else self.cfg['mascota']['modo']
         tono = self.cerebro.tono if isinstance(self.cerebro.tono, str) and not perfil else 'normal'
@@ -1251,6 +1254,7 @@ class Ventana(QObject):
         else:
             if datos and datos.reconocimiento_s > 0:
                 self._rendimiento.latencia('stt', datos.reconocimiento_s)
+                self._rendimiento.latencia('vad', datos.fin_voz_s)
             texto = datos.texto if datos else None
             if texto and self.manos:
                 texto = self._activacion.filtrar(texto, manual=manual)
@@ -1278,7 +1282,9 @@ class Ventana(QObject):
                     self.mostrar_estado('Escuchando…', 'escuchando')
                 else:
                     self.mostrar_estado('Lista para conversar')
-            if self.manos or self.hablante.esperando():
+            if self.manos:
+                self._abrir_micro()
+            if self.hablante.esperando():
                 self.espera_voz.start()
 
     @Slot(bool)

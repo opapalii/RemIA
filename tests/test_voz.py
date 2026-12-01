@@ -2,6 +2,7 @@ import contextlib
 import copy
 import io
 import json
+import math
 import os
 import random
 import struct
@@ -39,6 +40,9 @@ class PruebasActivacion(unittest.TestCase):
         self.assertEqual(activar.filtrar("¿Y en Roma?"), "¿Y en Roma?")
         reloj.return_value = 146
         self.assertIsNone(activar.filtrar("¿Y en Roma?"))
+        self.assertIsNone(activar.filtrar("Premio de la semana"))
+        self.assertIsNone(activar.filtrar("Un frame de vídeo"))
+        self.assertEqual(activar.filtrar("Prem, dime la hora."), "dime la hora.")
 
     def test_palabra_sola_abre_un_turno_si_la_conversacion_esta_desactivada(self):
         activar = Activacion({"palabra_activacion": "Hola Ada", "conversacion_manos_libres": False}, lambda: 10)
@@ -145,6 +149,25 @@ class PruebasDetector(unittest.TestCase):
         eco.terminar(1.16)
         self.assertTrue(eco.coincide(repetido, rms(repetido), 1.31))
         self.assertFalse(eco.coincide(repetido, rms(repetido), 1.6))
+
+    def test_vad_en_manos_libres_rechaza_zumbido_fuerte_y_abre_con_voz(self):
+        zumbido = struct.pack("<1600h", *(int(4800 * math.sin(i * math.tau * 50 / 16000))
+                                         for i in range(1600)))
+        plan = [bloque(30)] * 5 + [zumbido] * 8 + [bloque(4000)] * 8 + [bloque(30)] * 10
+        consumidos = iter(enumerate(plan))
+        leidos = []
+        estados = []
+
+        def leer():
+            i, pcm = next(consumidos)
+            leidos.append(i)
+            return pcm
+
+        rec = _bucle(leer, dict(CFG, espera_voz_s=None, fin_adaptativo=True), None,
+                     lambda estado: estados.append((estado, leidos[-1])),
+                     lambda pcm, nivel: False)
+        self.assertIn(("hablando", 14), estados)
+        self.assertAlmostEqual(rec.fin_voz_s, .3)
 
 
 def script_audio(pre, habla, post):
@@ -574,14 +597,18 @@ class PruebasFaster(unittest.TestCase):
         proc = mock.Mock()
         proc.poll.return_value = None
         proc.stdin = io.BytesIO()
-        proc.stdout = io.BytesIO(b'{"texto":"uno"}\n{"texto":"dos"}\n')
+        proc.stdout = io.BytesIO(b'{"texto":"uno"}\n{"texto":"dos"}\n{"texto":"tres"}\n')
         rec = ReconocedorFaster("python", "modelo")
         rec.retener_s = 120
         with mock.patch("rem.voz.faster.subprocess.Popen", return_value=proc) as lanzar:
+            rec.preparar()
+            self.assertEqual(proc.stdin.getvalue(), b"")
             self.assertEqual(rec.transcribir_pcm(b"\x01\x00"), "uno")
             self.assertEqual(rec.transcribir_pcm(b"\x02\x00"), "dos")
+            self.assertEqual(rec.transcribir_pcm(b"\x03\x00", palabra="Rém"), "tres")
             lanzar.assert_called_once()
-        self.assertEqual(proc.stdin.getvalue(), b"\x02\x00\x00\x00\x01\x00\x02\x00\x00\x00\x02\x00")
+        self.assertEqual(proc.stdin.getvalue(), b"\x02\x00\x00\x00\x01\x00\x02\x00\x00\x00\x02\x00"
+                         b"\x02\x00\x00\x80\x04R\xc3\xa9m\x03\x00")
         rec.retener_s = 0
         rec.caducar()
         self.assertFalse(rec.residente)

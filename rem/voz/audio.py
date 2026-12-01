@@ -44,6 +44,15 @@ def rms(pcm):
     return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
 
 
+def _banda_de_voz(pcm, nivel):
+    a = _muestras(pcm)
+    if len(a) < 2:
+        return False
+    energia = nivel * nivel * (len(a) - 1)
+    diferencias = sum((x - y) ** 2 for x, y in zip(a, a[1:]))
+    return .0025 * energia <= diferencias <= 1.21 * energia
+
+
 def a_16k_mono(pcm, tasa, canales):
     """Convierte audio de 16 bits a 16 kHz mono (mezcla canales; remuestrea de forma sencilla)."""
     a = _muestras(pcm)
@@ -83,6 +92,7 @@ class Grabacion:
     motivo: str = "fin"      # fin | sin_voz | max | cancelado
     duracion_s: float = 0.0
     umbral: float = 0.0
+    fin_voz_s: float = 0.0
 
 
 class Detector:
@@ -103,6 +113,7 @@ class Detector:
         self.max_bloques = int(max_s / bloque_s)
         self.n_calib = max(1, round(calibracion_s / bloque_s))
         self.calib, self.estado, self.n = [], "calibrando", 0
+        self._ambiente = 0.0
         self.inicio = None        # índice (desde 0) del primer bloque con voz
         self.ultimo_voz = 0       # nº de bloques hasta el último con voz
         self._altos = self._silencio = 0
@@ -113,11 +124,14 @@ class Detector:
             self.calib.append(nivel)
             if len(self.calib) >= self.n_calib:
                 if not self.umbral_fijo:
-                    ambiente = sorted(self.calib)[len(self.calib) // 4]
-                    self.umbral = max(self.MIN_UMBRAL, ambiente * 3)
+                    self._ambiente = sorted(self.calib)[len(self.calib) // 4]
+                    self.umbral = max(self.MIN_UMBRAL, self._ambiente * 3)
                 self.estado = "esperando"
         elif self.estado == "esperando":
             self._altos = self._altos + 1 if nivel > self.umbral else 0
+            if self.max_espera is None and not self._altos and not self.umbral_fijo and nivel:
+                self._ambiente += .025 * (min(nivel, self.umbral * .5) - self._ambiente)
+                self.umbral = max(self.MIN_UMBRAL, self._ambiente * 3)
             if self._altos >= 2:
                 self.estado, self.inicio, self.ultimo_voz = "hablando", self.n - self._altos, self.n
             elif self.max_espera is not None and self.n > self.max_espera:
@@ -160,7 +174,10 @@ def _bucle(leer_bloque, cfg, cancelacion, al_estado, filtro=None):
         nivel = rms(bloque)
         if filtro and filtro(bloque, nivel):
             bloque, nivel = bytes(len(bloque)), 0
-        estado = det.alimentar(nivel)
+        nivel_vad = nivel
+        if filtro and det.estado == "esperando" and nivel > det.umbral and not _banda_de_voz(bloque, nivel):
+            nivel_vad = 0
+        estado = det.alimentar(nivel_vad)
         if atenuar and nivel < det.umbral * 0.7:
             muestras = array.array("h", (x // 4 for x in _muestras(bloque)))
             if sys.byteorder == "big":
@@ -181,7 +198,8 @@ def _bucle(leer_bloque, cfg, cancelacion, al_estado, filtro=None):
         if estado in ("fin", "max"):
             sobrantes = max(0, det.n - det.ultimo_voz - margen)
             conservados = len(bloques) - sobrantes
-            return Grabacion(b"".join(bloques[:conservados]), estado, conservados * BLOQUE_S, det.umbral)
+            return Grabacion(b"".join(bloques[:conservados]), estado, conservados * BLOQUE_S, det.umbral,
+                             (det.n - det.ultimo_voz) * BLOQUE_S)
 
 
 # ------------------------------------------------------------------ sounddevice

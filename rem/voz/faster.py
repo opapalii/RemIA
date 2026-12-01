@@ -50,14 +50,25 @@ class ReconocedorFaster:
             return None, ["Falta el entorno de faster-whisper o el modelo base local."]
         return cls(python, modelo, idioma), []
 
-    def transcribir_pcm(self, pcm, cancelacion=None):
-        cmd = self.comando_base + ["--modelo", self.modelo, "--idioma", self.idioma, "--hilos", str(self.hilos)]
+    def _comando(self):
+        return self.comando_base + ["--modelo", self.modelo, "--idioma", self.idioma, "--hilos", str(self.hilos)]
+
+    def preparar(self):
+        if self.retener_s and not self.residente:
+            with self._lock:
+                if self.retener_s and not self.residente:
+                    self._arrancar_persistente(self._comando())
+
+    def transcribir_pcm(self, pcm, cancelacion=None, *, palabra=""):
+        cmd = self._comando()
         if self.retener_s or self._proc is not None:
             with self._lock:
                 if not self.retener_s:
                     self._cerrar()
                 else:
-                    return self._persistente(cmd, pcm, cancelacion)
+                    return self._persistente(cmd, pcm, cancelacion, palabra)
+        if palabra:
+            cmd += ["--palabra", palabra]
         try:
             p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -95,25 +106,35 @@ class ReconocedorFaster:
     def residente(self):
         return self._proc is not None and self._proc.poll() is None
 
-    def _persistente(self, cmd, pcm, cancelacion):
+    def _arrancar_persistente(self, cmd):
+        self._cerrar()
+        try:
+            self._proc = subprocess.Popen(cmd + ["--persistente"], stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError as error:
+            raise ErrorVoz(f"No puedo iniciar faster-whisper: {error}") from error
+        self._ultimo = time.monotonic()
+
+    def _persistente(self, cmd, pcm, cancelacion, palabra):
         if cancelacion and cancelacion.cancelada:
             return ""
         if not pcm or len(pcm) % 2 or len(pcm) > 4_000_000:
             raise ErrorVoz("Tamaño de audio no admitido.")
         if not self.residente:
-            self._cerrar()
-            try:
-                self._proc = subprocess.Popen(cmd + ["--persistente"], stdin=subprocess.PIPE,
-                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except OSError as error:
-                raise ErrorVoz(f"No puedo iniciar faster-whisper: {error}") from error
+            self._arrancar_persistente(cmd)
         proc = self._proc
         respuesta = queue.Queue(maxsize=1)
+        pista = palabra.encode("utf-8")
+        if len(pista) > 160:
+            raise ErrorVoz("Palabra de activación demasiado larga.")
 
         def intercambiar():
             try:
-                proc.stdin.write(len(pcm).to_bytes(4, "little"))
+                longitud = len(pcm) | (1 << 31) if pista else len(pcm)
+                proc.stdin.write(longitud.to_bytes(4, "little"))
+                if pista:
+                    proc.stdin.write(bytes([len(pista)]) + pista)
                 proc.stdin.write(pcm)
                 proc.stdin.flush()
                 respuesta.put(proc.stdout.readline())

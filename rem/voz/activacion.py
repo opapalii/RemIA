@@ -35,7 +35,9 @@ class Activacion:
         nombre = self.ajustes.get("palabra_activacion", "Rem").strip()
         nombre = normalizar(nombre if nombre_valido(nombre) else "Rem").split()
         palabras = list(_PALABRA.finditer(texto))
-        llamada = [normalizar(p[0]) for p in palabras[:len(nombre)]] == nombre
+        prefijo = [normalizar(p[0]) for p in palabras[:len(nombre)]]
+        # faster-whisper ha transcrito la llamada «Rem» como «Prem» con audio español.
+        llamada = prefijo == nombre or (nombre == ["rem"] and prefijo == ["prem"])
         if llamada:
             texto = texto[palabras[len(nombre) - 1].end():].lstrip(" ,;.:!?”»\t\n")
         elif not (manual or self.abierta):

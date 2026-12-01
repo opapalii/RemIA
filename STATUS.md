@@ -1,6 +1,6 @@
 # Estado de RemIA · 1 de diciembre de 2026
 
-## Natural Voice Engine · Fase 1
+## Natural Voice Engine
 
 El dictado usa el VAD por energía existente con un final de turno adaptativo. Con silencio máximo de 1 s, los casos de PCM controlado cerraron en 0,6 s para una frase breve, 0,7 s cuando hubo una pausa interna y 1 s para una frase larga. El tramo previo se limita a cinco bloques en RAM. La atenuación de bloques bajos es opcional y empieza apagada. QML muestra el procesamiento cuando comienza la transcripción.
 
@@ -8,7 +8,15 @@ Con el 4B y Kokoro residentes, seis turnos por versión y las mismas frases y se
 
 La regresión completa en una copia que combinó el estado local con el parche de voz ejecutó 520 pruebas en 114,4 s, con **509 aprobadas y 11 omitidas**. WebEngine emitió avisos de contexto gráfico durante la suite sin pantalla. La ventana real de prueba registró **29,97 FPS de Live2D** y 32,30 FPS presentados por Qt durante una consulta controlada de tres segundos, con un solo visor activo.
 
-La fase se desarrolla en `codex/natural-voice-engine` sobre `c58c769`. La prueba en seco de integración detectó que un avance de `main` sobrescribiría `DESKTOP_ASSISTANT.md` sin seguimiento. [Plan y mediciones](NATURAL_VOICE_ENGINE.md)
+El centro y la mascota ofrecen interrupción del turno y escucha continua opcional con palabra configurable, ventana de conversación e indicador de micrófono. Las confirmaciones sensibles hacen una pausa de captura y mantienen los controles de escritorio. Kokoro modula tono y velocidad, Chatterbox ajusta el parámetro real de exageración y ambos aplican pausas. Live2D sigue el inicio y cierre de cada fragmento de audio.
+
+El banco de fases 1 y 5 con las mismas dos frases y tres semillas dio **3,52 → 3,59 s** al primer audio. En la fase 5, **2,84 s** correspondieron al primer token de Ollama y **0,54 s** a la síntesis del primer fragmento. Se conservó una llamada al 4B por turno. Con audio sintetizado, el VAD cerró en **0,60 s** y faster-whisper precargado tardó **0,42 s** de mediana. Se verificaron la llamada, la continuación y el descarte de frases de fondo con faster-whisper real.
+
+Ollama real devolvió un turno cancelado en **56 ms** tras la orden de parada. La API de reproducción de Windows volvió en **16 ms**. El filtro rechazó eco retardado con PCM simulado. Las pruebas físicas de entrada y salida se hicieron en el equipo, con una señal de altavoz por debajo del umbral de VAD. Quedan pendientes el habla humana, la realimentación fuerte y la medición del sonido residual. Chatterbox sintetizó una frase en CUDA y aplicó los 22 ms de pausa de la pauta.
+
+La regresión final combinada ejecutó **528 pruebas**, con **517 aprobadas y 11 omitidas**. Live2D mantuvo **30,00 FPS** con un visor activo durante la consulta controlada. Se probaron rutinas, confirmación y agenda en QML, además de minimizar, restaurar y cerrar una ventana de prueba en Windows.
+
+El trabajo quedó en `codex/natural-voice-engine` sobre `c58c769`. La prueba en seco de integración detectó que un avance de `main` sobrescribiría `DESKTOP_ASSISTANT.md` sin seguimiento. [Plan, mediciones y estrategia de integración](NATURAL_VOICE_ENGINE.md)
 
 ## Asistente de escritorio
 

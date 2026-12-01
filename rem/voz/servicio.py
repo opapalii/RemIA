@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import ErrorVoz
+from .activacion import nombre_valido
 from .audio import elegir_grabadora, escribir_wav
 from .whisper import ReconocedorWhisper
 from .faster import ReconocedorFaster
@@ -18,6 +19,7 @@ class Escucha:
     motivo: str = "fin"        # fin | max | sin_voz | cancelado
     grabacion_s: float = 0.0
     reconocimiento_s: float = 0.0
+    fin_voz_s: float = 0.0
 
 
 class Voz:
@@ -80,6 +82,8 @@ class Voz:
         return l
 
     def escuchar(self, cancelacion=None, al_estado=None, filtro=None, sostenida=False):
+        if cancelacion and cancelacion.cancelada:
+            return Escucha(motivo="cancelado")
         if self.bloqueada or (filtro is None and self.bloqueo_externo and self.bloqueo_externo()):
             raise ErrorVoz("Estoy hablando; espera un momento.")
         if not self.lista:
@@ -88,7 +92,11 @@ class Voz:
         opciones = {"filtro": filtro} if filtro is not None else {}
         ajustes = self.cfg["voz"]
         if sostenida:
+            if isinstance(self.reconocedor, ReconocedorFaster) and not (cancelacion and cancelacion.cancelada):
+                self.reconocedor.preparar()
             ajustes = dict(ajustes, espera_voz_s=None)
+        if cancelacion and cancelacion.cancelada:
+            return Escucha(motivo="cancelado")
         rec = self.grabadora.grabar(ajustes, cancelacion, al_estado, **opciones)
         t1 = time.perf_counter()
         if rec.motivo == "cancelado" or rec.motivo == "sin_voz" or not rec.pcm:
@@ -98,7 +106,11 @@ class Voz:
         if cancelacion and cancelacion.cancelada:
             return Escucha(motivo="cancelado", grabacion_s=t1 - t0)
         if hasattr(self.reconocedor, "transcribir_pcm"):
-            texto = self.reconocedor.transcribir_pcm(rec.pcm, cancelacion)
+            palabra = self.cfg["voz"].get("palabra_activacion", "Rem").strip()
+            opciones = {}
+            if sostenida and isinstance(self.reconocedor, ReconocedorFaster):
+                opciones["palabra"] = palabra if nombre_valido(palabra) else "Rem"
+            texto = self.reconocedor.transcribir_pcm(rec.pcm, cancelacion, **opciones)
         else:
             fd, ruta = tempfile.mkstemp(suffix=".wav")
             os.close(fd)
@@ -112,4 +124,4 @@ class Voz:
                     pass
         if cancelacion and cancelacion.cancelada:
             return Escucha(motivo="cancelado", grabacion_s=t1 - t0)
-        return Escucha(texto, rec.motivo, t1 - t0, time.perf_counter() - t1)
+        return Escucha(texto, rec.motivo, t1 - t0, time.perf_counter() - t1, rec.fin_voz_s)

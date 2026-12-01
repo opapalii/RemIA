@@ -32,6 +32,8 @@ Enciende **Escucha continua** desde el centro o **Manos libres** desde la mascot
 
 El VAD deja el dispositivo abierto mientras espera. Faster-whisper solo recibe fragmentos con actividad vocal. La palabra se comprueba como prefijo en la transcripción local y la conversación de fondo queda fuera del chat. Mientras se espera la palabra, la voz solo interrumpe al confirmar la activación en la transcripción. Durante una conversación abierta o el dictado manual, se interrumpe desde el VAD.
 
+Durante la escucha continua, faster-whisper recibe la palabra configurada como pista de vocabulario local. Para «Rem» también se acepta el prefijo «Prem» observado con faster-whisper base en la prueba de audio sintetizado. Se exige la palabra completa. «Premio» y las menciones de la llamada dentro de una frase quedaron fuera.
+
 El título del centro, la mascota y su bandeja muestran el estado del micrófono. **Silenciar micrófono** invalida el turno de captura y cualquier transcripción pendiente. Una confirmación sensible pone en pausa la escucha, que se reanuda si el modo sigue activo. El diálogo o botón explícito sigue autorizando la acción. El modo usa únicamente PCM en RAM.
 
 ## Fase 4
@@ -40,7 +42,44 @@ La pauta local se calcula sobre el fragmento que se pronuncia. La puntuación y 
 
 Las etiquetas emocionales conocidas, los adornos y los destinos de enlaces se eliminan del texto hablado. Los ajustes del personaje y el estilo felino siguen en sus rutas existentes. La pauta y el movimiento de boca entran cuando arranca la reproducción y se limpian al terminar cada fragmento, también entre fragmentos si la síntesis aún está trabajando. La fase de escucha o procesamiento vuelve a la escena por el mismo bus. El prompt conversacional se conserva.
 
-## Mediciones
+## Fase 5
+
+En Equilibrado, activar **Escucha continua** inicia el proceso persistente de faster-whisper en segundo plano desde el hilo de captura. El modelo INT8 de CPU puede cargarse mientras el micrófono espera. Los perfiles con retención cero conservan el arranque bajo demanda. La preparación del PCM para Live2D y el filtro de eco comparte una lectura del WAV en el trabajador de síntesis y se solapa con el audio anterior. La cola de audio preparado conserva su límite de dos fragmentos.
+
+El VAD continuo adapta lentamente el fondo cuando hay señal por debajo del umbral. La detección de inicio descarta también zumbidos graves y ruido abruptamente variable sin la banda esperada de la voz. La prueba controlada con un zumbido fuerte de 50 Hz no abrió el turno. Una voz o señal parecida a voz en la sala sí puede activar el detector. Una interrupción acústica falsa que supere los filtros puede cortar una respuesta sin iniciar otra.
+
+**Rendimiento y diagnóstico** muestra el cierre del VAD, STT, primer token, primer fragmento, síntesis, preparación del PCM y arranque del reproductor por separado. El arranque del reproductor mide la entrega al backend, con la latencia del dispositivo fuera de esa cifra.
+
+### Comparación de fases 1 y 5
+
+Se repitieron «Hola» y «Cuéntame un chiste» con semillas 41, 73 y 123 y contexto nuevo en cada turno. Ambas pasadas usaron la misma copia de configuración, el 4B y Kokoro residentes y reproducción simulada. El banco recibe texto y encola los fragmentos con la prosodia predeterminada del motor. El equipo usó la GTX 1650 y Kokoro en CPU.
+
+| Mediana | Fase 1 (`958924d`) | Fase 5 |
+| --- | ---: | ---: |
+| Primer token de Ollama | 2,78 s | 2,84 s |
+| Primer fragmento de texto | 2,98 s | 3,05 s |
+| Síntesis Kokoro del primer fragmento | 0,534 s | 0,538 s |
+| Del WAV disponible al inicio del audio | 1,57 ms | 2,61 ms |
+| Primer audio | 3,52 s | 3,59 s |
+| Texto completo | 6,29 s | 6,42 s |
+
+Las dos pasadas hicieron una llamada por turno y tuvieron una mediana de 55 tokens. El primer token representa cerca del 79 % de la latencia al primer audio en ambas versiones. El peso de la síntesis fue de aproximadamente medio segundo. La preparación del PCM, incluida la referencia para el eco, tardó 1,98 ms en la fase 5. La entrega a la reproducción simulada quedó por debajo de un milisegundo. El objetivo de 1,7 s quedó fuera del rango observado.
+
+### Voz, interrupciones y hardware
+
+| Comprobación | Resultado |
+| --- | --- |
+| VAD con seis frases sintetizadas | Cierre a los 600 ms en las seis. El eco retardado, el ruido y el zumbido se probaron además con PCM controlado. |
+| Faster-whisper base INT8 real, audio sintetizado inyectado en RAM | 1,323 s sin precarga para la primera llamada del banco final. Tras precargar con cuatro segundos de margen, 0,439 s en la misma frase y 0,421 s de mediana en seis frases. |
+| Llamada y sesión con faster-whisper real | «Rem, dime la hora» abrió el turno, «Y mañana» continuó la conversación y «Rem» sola abrió la espera. Tres frases ajenas a la llamada se descartaron. |
+| Ollama real, después del primer fragmento | 56 ms desde la orden de cancelación hasta el retorno del turno cancelado. La prueba controlada de QML cubre la conexión entre el evento de VAD, la cancelación, la cola de voz y el cierre del turno previo. |
+| Reproductor Windows con salida real | 16 ms de la orden de parada al retorno del reproductor. La medición termina en la API de salida y no cuantifica sonido residual. |
+| Micrófono y altavoz físicos | Con los dispositivos predeterminados se recibieron 20 bloques PCM. Con los integrados, el tono elevó el RMS a 135,1 en MME y a 104,3 en WASAPI. Ambas señales quedaron por debajo del umbral mínimo de VAD de 250. El filtro cubrió eco retardado con PCM simulado. Falta validarlo con habla humana y realimentación más fuerte. |
+| Chatterbox real y prosodia | Se sintetizó «¡Qué bien!» en CUDA en 36,23 s. El WAV incluyó los 22 ms de silencio indicados por la pauta. |
+
+La regresión final combinó el código local con las cinco fases en una copia temporal. Ejecutó 528 pruebas con Python 3.15.2 y WebEngine en 113,8 s. Aprobaron 517 y se omitieron 11. WebEngine emitió avisos de contexto gráfico durante la suite sin pantalla. En la ventana real se midieron 30,00 FPS de Live2D y 35,88 FPS presentados por Qt durante una consulta controlada de tres segundos con un solo visor activo. QML completó las comprobaciones de rutinas, confirmación y agenda. La sonda de escritorio identificó, minimizó, restauró y cerró una ventana creada para la prueba.
+
+### Mediciones de la fase 1
 
 Se reutilizó el banco de latencia de escritorio con «Hola» y «Cuéntame un chiste», semillas 41, 73 y 123, conversación nueva por turno y la misma copia de configuración. Ollama sirvió el 4B en localhost y Kokoro sintetizó en CPU. Ambos estaban residentes y cada versión ejecutó seis turnos. El banco simuló la duración de la reproducción. El reloj comienza al enviar el texto a `Cerebro`, después de la captura y la transcripción.
 
@@ -62,3 +101,5 @@ La regresión combinó en una copia temporal los cambios locales de escritorio y
 `main` en `7acc8ae` es ancestro de `codex/asistente-escritorio` en `c58c769`. La comprobación en seco del avance rápido identificó `DESKTOP_ASSISTANT.md` como archivo local sin seguimiento que Git protege de la sobrescritura. También hay archivos locales coincidentes con la rama y cambios locales adicionales, incluidos los de naturalidad conversacional. El entorno exige autorización para escribir los metadatos de Git.
 
 El desarrollo empieza en el worktree `.venv/natural-voice-engine`, rama `codex/natural-voice-engine`, desde `c58c769`. Antes de integrar en `main`, habrá que reconciliar sus cambios locales con el historial. No hace falta mover ni dejar en Git las muestras de voz ni la configuración personal.
+
+La integración se prepara en otra copia limpia desde `c58c769`. Se comparan con ese commit los archivos locales de código, pruebas y documentación, incluidos los que todavía carecen de seguimiento. Los que coincidan byte a byte ya están representados en el historial. Para el resto se usa una fusión de tres vías con `c58c769` como base y se revisan juntos los conflictos. Se conserva localmente una copia de los archivos personales y se excluyen del índice la configuración, las grabaciones, la memoria y los registros. La suite final usa este código combinado en una copia temporal. `main` conserva su estado actual mientras su documento local bloquee el avance.
