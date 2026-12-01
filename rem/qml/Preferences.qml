@@ -462,7 +462,7 @@ Drawer {
                     visible: ajustes.pagina === 3
                     Layout.fillWidth: true
                     spacing: 6
-                    Encabezado { text: "Permisos de captura puntual" }
+                    Encabezado { text: "Permisos de visión" }
                     CheckBox {
                         id: visionVentana
                         text: "Permitir leer la ventana activa"
@@ -473,10 +473,9 @@ Drawer {
                     }
                     CheckBox {
                         id: visionImagen
-                        enabled: visionVentana.checked || visionPantalla.checked
                         text: "Enviar también la imagen a Ollama local"
                     }
-                    Ayuda { text: "Solo se captura bajo petición. La captura se procesa en memoria." }
+                    Ayuda { text: "Cada captura o sesión se inicia desde el panel Visión. Se procesa en memoria." }
                     Ayuda { text: "Chat o voz · «Lee la ventana activa y dime qué error aparece»." }
                 }
                 ColumnLayout {
@@ -647,7 +646,7 @@ Drawer {
                 }
                 if (ajustes.pagina === 3) {
                     ajustes.resultado = rem.guardarVision(visionVentana.checked, visionPantalla.checked,
-                                                         visionImagen.enabled && visionImagen.checked)
+                                                         visionImagen.checked)
                     if (!ajustes.resultado.length)
                         ajustes.close()
                     return

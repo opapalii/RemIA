@@ -109,6 +109,11 @@ Popup {
                 Medida { etiqueta: "Preparación del PCM"; valor: panel.numero(panel.datos.preparacion_audio, " s") }
                 Medida { etiqueta: "Arranque del reproductor"; valor: panel.numero(panel.datos.reproduccion, " s") }
                 Medida { etiqueta: "Tiempo de respuesta"; valor: panel.numero(panel.datos.respuesta, " s") }
+                Medida { etiqueta: "Captura y arranque del trabajador"; valor: panel.numero(panel.datos.vision_captura_ms, " ms") }
+                Medida { etiqueta: "OCR de imagen"; valor: panel.numero(panel.datos.vision_ocr_ms, " ms") }
+                Medida { etiqueta: "Respuesta de visión"; valor: panel.numero(panel.datos.vision_inferencia, " s") }
+                Medida { etiqueta: "CPU acumulada del OCR"; valor: panel.numero(panel.datos.vision_cpu_ms, " ms") }
+                Medida { etiqueta: "Pico de RAM del trabajador"; valor: panel.numero(panel.datos.vision_pico_mib, " MiB") }
                 Medida { etiqueta: "CPU de RemIA y sus procesos"; valor: panel.numero(panel.datos.cpu, " % de un núcleo") }
                 Medida { etiqueta: "RAM de RemIA y sus procesos"; valor: panel.numero(panel.datos.ram, " MiB") }
                 Medida { etiqueta: "GPU del equipo"; valor: panel.numero(panel.datos.carga, " %") + " · " + panel.numero(panel.datos.temperatura, " °C") }

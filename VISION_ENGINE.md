@@ -28,3 +28,9 @@ El proveedor principal sigue siendo Ollama local y el ajuste predeterminado reut
 ## Percepción híbrida
 
 Las transcripciones explícitas y el perfil Ligero devuelven OCR local. Las preguntas sobre errores, menús y estadísticas usan el texto cuando basta. Con el permiso de imagen, una descripción visual o una comparación de dos imágenes puede usar Ollama. El turno visual recibe evidencia como datos, mantiene respuestas en español y no recibe herramientas, rutinas ni memoria. El proveedor valida capacidades y formato del modelo. Si se selecciona otro modelo visual, descarga el conversacional y solicita liberar el alternativo tras la consulta. El nombre conversacional configurado sigue siendo el del siguiente turno normal. El servidor de bucle local se consulta sin proxy ni redirecciones.
+
+## Uso desde el centro y la mascota
+
+Abre **Visión** en el centro o en el menú de la mascota. En **Privacidad y rendimiento** puedes autorizar ventanas, pantallas y el envío de píxeles al modelo local por separado. En **Analizar**, selecciona una fuente y pulsa **Capturar y analizar**. La región se define en píxeles del monitor. Puedes seleccionar o arrastrar hasta dos imágenes, o pulsar **Analizar portapapeles**. El proceso de OCR no necesita un servicio de red. El perfil Ligero funciona con el texto extraído, aunque Ollama esté apagado.
+
+La respuesta comparte el diálogo, el TTS y el estado de procesamiento del personaje. **Consultar última captura** y `última captura: pregunta` reutilizan la evidencia previamente analizada durante un máximo de cinco minutos en RAM. Si el primer análisis solo necesitó OCR, esa evidencia contiene texto y coordenadas. Detener visión o guardar nuevos ajustes la elimina. **Ver consumo** abre el panel existente y muestra captura, OCR, inferencia, CPU, RAM y VRAM.

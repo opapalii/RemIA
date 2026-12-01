@@ -15,6 +15,8 @@ _SOLICITUD = re.compile(
     r'(pantalla|ventana)(?:\s+activa)?\b(?:\s*(?:[:;,]\s*|\by\s+|\.\s+)(.*)|[.?!¿¡\s]*)$',
     re.IGNORECASE | re.DOTALL,
 )
+_ULTIMA = re.compile(r'^\s*[¿¡]?/?(?:ver\s+)?(?:la\s+)?[uú]ltima\s+(?:captura|imagen)'
+                     r'\s*(?:[:;,]\s*(.*)|[.?!¿¡\s]*)$', re.I | re.S)
 _SECRETOS = re.compile(
     r'\b(?:contrase(?:ñ|n)a|password|passphrase|credencial(?:es)?|api[ _-]?key|token de acceso|'
     r'access[ _-]?token|client[ _-]?secret|secret[ _-]?key|recovery codes?|c[oó]digo de verificaci[oó]n)\b'
@@ -30,6 +32,9 @@ _TRANSCRIPCION = re.compile(r'^\s*[¿¡]?(?:ocr\b|(?:extrae|transcribe|copia)\s+
 
 
 def solicitud(texto):
+    ultima = _ULTIMA.fullmatch(texto)
+    if ultima:
+        return 'ultima', ((ultima[1] or '').strip(' .?!¿¡') or 'Resume brevemente la última imagen.')
     coincidencia = _SOLICITUD.fullmatch(texto)
     if not coincidencia:
         return None
@@ -132,10 +137,12 @@ def _trabajador(alcance, cancelacion, *, entrada=None, **opciones):
 
 def opciones_validas(datos):
     perfil = datos.get('perfil')
+    resolucion = datos.get('resolucion', 1280)
+    intervalo = datos.get('intervalo', 15)
     return dict(
         perfil=perfil if perfil in ('ligero', 'equilibrado', 'avanzado') else 'equilibrado',
-        resolucion=int(max(480, min(1920, datos.get('resolucion', 1280)))),
-        intervalo=int(max(8, min(120, datos.get('intervalo', 15)))),
+        resolucion=int(max(480, min(1920, resolucion))) if isinstance(resolucion, (int, float)) else 1280,
+        intervalo=int(max(8, min(120, intervalo))) if isinstance(intervalo, (int, float)) else 15,
         idioma='en' if datos.get('idioma') == 'en' else 'es',
         excluidas=str(datos.get('excluidas', ''))[:1000],
         modelo=str(datos.get('modelo', ''))[:120].strip(),
@@ -150,6 +157,15 @@ def _excluidas(ajustes):
 
 def fuentes(cancelacion, ajustes):
     return _trabajador('fuentes', cancelacion, Excluidas=_excluidas(opciones_validas(ajustes)))
+
+
+def excluir_ventana(hwnd):
+    if sys.platform == 'win32':
+        import ctypes
+        from ctypes import wintypes
+        excluir = ctypes.WinDLL('user32').SetWindowDisplayAffinity
+        excluir.argtypes = (wintypes.HWND, wintypes.DWORD)
+        return excluir(hwnd, 0x11)
 
 
 def capturar(alcance, imagen, cancelacion, *, objetivo=None, fuente=None, region=None,

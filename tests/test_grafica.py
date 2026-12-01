@@ -466,6 +466,25 @@ class PruebasGrafica(unittest.TestCase):
         self.assertEqual(frases, ['Primera frase', 'Segunda frase', ''])
 
     @unittest.skipUnless(os.name == 'nt', 'Captura de escritorio de Windows')
+    def test_panel_vision_comparte_controles_y_detiene_una_captura_seleccionada(self):
+        from PySide6.QtQuick import QQuickWindow
+        v = self.ventana
+        v.hablante.esperando.return_value = False
+        v.cfg['vision']['ventana'] = True
+        v.abrirVision()
+        panel = v.raiz.findChild(QQuickWindow, 'panelVision')
+        self.assertTrue(panel.isVisible())
+        v._recibir_fuentes((v._carga_fuentes, {'ventanas': [dict(id=12, pid=42, titulo='Prueba')], 'pantallas': []}))
+        with mock.patch.object(self.grafica, 'capturar') as capturar:
+            self.assertTrue(v.analizarFuenteVision('ventana', 0, [], 'Extrae el texto'))
+            self.assertTrue(v.capturaEstado)
+            v.detenerVision()
+            self.assertFalse(v.enTurno)
+            self.assertFalse(v.capturaEstado)
+            capturar.assert_not_called()
+        panel.close()
+
+    @unittest.skipUnless(os.name == 'nt', 'Captura de escritorio de Windows')
     def test_vision_respeta_alcance_y_permite_cancelar_antes_de_capturar(self):
         v = self.ventana
         v.hablante.esperando.return_value = False

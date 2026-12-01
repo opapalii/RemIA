@@ -33,7 +33,7 @@ ApplicationWindow {
         objectName: "indicadorCaptura"
         transientParent: null
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        title: "RemIA · Captura puntual"
+        title: "RemIA · Visión"
         visible: !!ventana.rem && ventana.rem.capturaEstado.length > 0
         color: "transparent"
         width: 440
@@ -57,8 +57,8 @@ ApplicationWindow {
                     font.bold: true
                 }
                 CommandButton {
-                    text: "Cancelar"
-                    onClicked: ventana.rem.cancelar()
+                    text: "Detener"
+                    onClicked: ventana.rem.detenerVision()
                 }
             }
         }
@@ -66,6 +66,7 @@ ApplicationWindow {
 
     Connections {
         target: ventana.rem
+        function onVisionSolicitada() { panelVision.abrir([]) }
         function onCentroSolicitado(pagina) {
             if (pagina === 7) {
                 preferencias.close()
@@ -85,6 +86,19 @@ ApplicationWindow {
                 vestuario.close()
                 preferencias.close()
                 borrador.forceActiveFocus()
+            }
+        }
+    }
+
+    VisionPanel { id: panelVision; rem: ventana.rem }
+
+    DropArea {
+        anchors.fill: parent
+        enabled: ventana.rem.visionDisponible
+        onDropped: function(event) {
+            if (event.hasUrls && event.urls.length <= 2) {
+                panelVision.abrir(event.urls)
+                event.acceptProposedAction()
             }
         }
     }
@@ -187,6 +201,18 @@ ApplicationWindow {
                     discreto: true
                     marcado: preferencias.opened
                     onClicked: preferencias.open()
+                }
+
+                CommandButton {
+                    objectName: "navVision"
+                    text: "Visión"
+                    glyph: "ajustes"
+                    cuadrado: true
+                    implicitWidth: ventana.amplia ? 62 : 54
+                    implicitHeight: 53
+                    font.pixelSize: 11
+                    visible: rem.visionDisponible
+                    onClicked: rem.abrirVision()
                 }
             }
         }
