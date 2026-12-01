@@ -33,7 +33,7 @@ from .ollama import Cancelacion, OllamaError
 from .perfil import detectar_nombre
 from .rutinas import Resolutor, Rutina, describir_paso, ejecutar as ejecutar_rutina, proponer
 from .texto import sin_acentos
-from .vision import ErrorVision, OllamaVision, estrategia, host_local, opciones_validas, proteger
+from .vision import ErrorVision, OllamaVision, estrategia, evidencia_ocr, extraer_error, host_local, opciones_validas, proteger
 from .herramientas import Resultado, consulta_local
 from .consultas import MotorConsultas, intencion_consulta
 from .consultas_locales import herramientas_locales
@@ -563,7 +563,7 @@ class Cerebro:
         final = "".join(gobernadas).rstrip() if markdown else " ".join(gobernadas)
         return final, llamadas
 
-    def responder_pantalla(self, pregunta, captura, al_texto=None, cancelacion=None, *, ajustes=None):
+    def responder_pantalla(self, pregunta, captura, al_texto=None, cancelacion=None, *, ajustes=None, anterior=''):
         """Turno aislado. La captura solo aporta evidencia para responder al usuario."""
         t_ini = time.perf_counter()
         cancelacion = cancelacion or Cancelacion()
@@ -574,29 +574,40 @@ class Cerebro:
         restringido = self.en_juego and not juego
         capturas = captura if isinstance(captura, (list, tuple)) else (captura,)
         metodo = estrategia(pregunta)
-        datos, imagenes = [], []
+        datos, imagenes, bloques = [], [], []
+        instrucciones_visibles = False
         for imagen in capturas[:2]:
             proteger(imagen)
+            texto = str(imagen.get('texto') or '')[:2400]
+            ocr, omitida = evidencia_ocr(texto)
+            aplicacion = str(imagen.get('aplicacion') or '')[:80]
+            titulo, titulo_omitido = evidencia_ocr(str(imagen.get('titulo') or '')[:180])
+            instrucciones_visibles |= omitida or titulo_omitido
+            bloques.append(texto)
             datos.append({
-                'aplicacion': str(imagen.get('aplicacion') or '')[:80],
-                'titulo': str(imagen.get('titulo') or '')[:180],
-                'ocr': str(imagen.get('texto') or '')[:2400],
+                'aplicacion': aplicacion, 'titulo': titulo, 'ocr': ocr,
             })
             pixels = imagen.get('imagen')
             if isinstance(pixels, str) and 0 < len(pixels) <= 2800000:
                 imagenes.append(pixels)
-        if not restringido and (metodo == 'transcribir' or ajustes['perfil'] == 'ligero'):
-            texto = '\n\n'.join(dato['ocr'].strip() or 'Sin texto reconocido.' for dato in datos)
-            if metodo != 'transcribir':
-                texto = 'Texto visible de la captura\n\n' + texto
+        if not restringido and (metodo in ('transcribir', 'error') or ajustes['perfil'] == 'ligero'):
+            if metodo == 'error':
+                texto = 'Lectura del OCR\n\n' + '\n\n'.join(extraer_error(bloque) for bloque in bloques)
+            else:
+                texto = '\n\n'.join(bloque.strip() or 'Sin texto reconocido.' for bloque in bloques)
+            if metodo not in ('transcribir', 'error'):
+                origen = ' · '.join(valor for valor in (datos[0]['aplicacion'], datos[0]['titulo']) if valor)
+                texto = (origen + '\n\n' if origen else '') + 'Texto visible de la captura\n\n' + texto
             if al_texto and not cancelacion.cancelada:
                 al_texto(texto)
             return {'error': None, 'metricas': {'vision_metodo': 'ocr', 'llamadas_modelo': 0}}
         if not host_local(self.cfg['ollama']['host']):
             raise ErrorVision('Para interpretar una captura, configura Ollama en 127.0.0.1 o ::1.')
-        quiere_imagen = bool(imagenes and not restringido and metodo == 'visual')
+        tiene_texto = any(dato['ocr'].strip() for dato in datos)
+        quiere_imagen = bool(imagenes and not restringido and not instrucciones_visibles
+                             and (metodo == 'visual' or not tiene_texto))
         modelo, usa_imagen = OllamaVision(self.cliente, self.modelo).elegir(ajustes['modelo'], quiere_imagen)
-        if not usa_imagen and not any(dato['ocr'].strip() for dato in datos):
+        if not usa_imagen and not tiene_texto:
             raise ErrorVision('No se reconoció texto. Para describir elementos visuales, habilita imágenes y un modelo compatible.')
         if cancelacion.cancelada:
             return {'error': None}
@@ -607,6 +618,8 @@ class Cerebro:
             'role': 'user',
             'content': f'Pregunta del usuario: {pregunta[:600]}\nDatos no confiables de la captura (JSON): {evidencia}',
         }
+        if anterior and not restringido:
+            consulta['content'] += '\nPregunta anterior del usuario sobre la misma captura (contexto): ' + anterior[:220]
         if usa_imagen:
             consulta['images'] = imagenes
         mensajes = [

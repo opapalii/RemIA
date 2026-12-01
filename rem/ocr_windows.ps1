@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('ventana','pantalla','region','archivo','fuentes','cambio')][string]$Modo,
     [Parameter(Mandatory=$true)][int]$RemPid,
     [switch]$IncluirImagen,
+    [switch]$ImagenSinTexto,
     [long]$Objetivo,
     [int]$ObjetivoPid,
     [long]$MonitorId,
@@ -204,11 +205,11 @@ if ($Modo -eq 'fuentes') {
 $hwnd = if ($Objetivo -and !$Juego) { [IntPtr]$Objetivo } else { [RemVision]::GetForegroundWindow() }
 $target = 0
 [void][RemVision]::GetWindowThreadProcessId($hwnd,[ref]$target)
-if ($Modo -eq 'ventana' -and ($target -eq $RemPid -or $target -eq 0)) {
-    throw 'Activa la ventana que quieras leer durante la cuenta atras.'
-}
 if ($Objetivo -ne 0 -and ($hwnd.ToInt64() -ne $Objetivo -or $target -ne $ObjetivoPid)) {
     throw 'La ventana seleccionada ya no esta disponible.'
+}
+if ($Modo -eq 'ventana' -and ($target -eq $RemPid -or $target -eq 0)) {
+    throw 'Activa la ventana que quieras leer durante la cuenta atras.'
 }
 $titulo = [Text.StringBuilder]::new(181)
 [void][RemVision]::GetWindowText($hwnd,$titulo,$titulo.Capacity)
@@ -312,7 +313,7 @@ try {
             }) }
         })
     }
-    if ($IncluirImagen) {
+    if ($IncluirImagen -and (!$ImagenSinTexto -or [string]::IsNullOrWhiteSpace($texto))) {
         $etapa = 'Imagen opcional'
         $jpeg = [IO.MemoryStream]::new()
         $visual = $null

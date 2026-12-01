@@ -1,5 +1,15 @@
 # Estado de RemIA · 1 de diciembre de 2026
 
+## Vision & Screen Awareness Engine
+
+La rama `codex/vision-engine` parte de `7a0aace`. El centro y la mascota comparten el panel **Visión** para analizar una ventana, un monitor, una región o hasta dos imágenes y para iniciar sesiones revocables de cinco minutos. Los permisos de captura y de envío de píxeles al modelo local empiezan desactivados. Windows OCR procesa texto y cajas en memoria. El turno visual se ejecuta sin herramientas, rutinas ni memoria semántica.
+
+En Windows se verificó la captura real de una ventana seleccionada, el bloqueo de una ventana protegida y de una aplicación excluida, y la lectura de texto en español, inglés y código. El modelo instalado Q4_K_M aceptó imágenes reales y devolvió «Azul» mediante RemIA. En el ensayo directo con Ollama, el modelo pasó de 12,75 s en frío a 0,24 s al repetir la misma imagen, con un único modelo y 3.302 MiB de VRAM global. [Plan, privacidad y resultados](VISION_ENGINE.md)
+
+Al analizar un adjunto desde la interfaz, el avatar mantuvo 29,29 FPS con un visor en Direct3D 11. Esta pasada registró 15,86 s de inferencia, 589,5 MiB de RAM para RemIA y un máximo observado de 3.624 MiB de VRAM global. La lectura literal de errores usa OCR directo, cuyo reconocimiento puede confundir dígitos. Siguen pendientes las verificaciones físicas de voz y el control comparativo de carga de memoria semántica. [Mediciones y límites](VISION_ENGINE.md#validación-de-windows)
+
+La suite completa pasó con **535 aprobadas y 11 omitidas**. Se validaron un monitor y una región con una carta de prueba y se obtuvo OCR de la ventana real de arranque de ARK. Queda medir el rendimiento durante una partida. `main` conserva `7acc8ae`, el documento local y los datos personales.
+
 ## Semantic Memory Engine
 
 La rama `codex/semantic-memory-engine` integra la naturalidad conversacional local sobre Natural Voice Engine. La memoria SQLite combina MiniLM multilingüe en CPU, términos completos, entidades, fecha e importancia. El chat conserva el prompt breve y ocho pares de historial. **Ajustes → Sistema → Inspeccionar memoria** permite buscar, editar, restaurar, eliminar y transferir recuerdos en JSON. Las respuestas muestran qué versiones de los recuerdos usaron.

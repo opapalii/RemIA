@@ -466,6 +466,24 @@ class PruebasGrafica(unittest.TestCase):
         self.assertEqual(frases, ['Primera frase', 'Segunda frase', ''])
 
     @unittest.skipUnless(os.name == 'nt', 'Captura de escritorio de Windows')
+    def test_panel_vision_puede_elegir_el_juego_mientras_tiene_el_foco(self):
+        v = self.ventana
+        v.hablante.esperando.return_value = False
+        v.cfg['vision'].update(ventana=True, juego=True)
+        v._fuentes_vision['ventanas'] = [dict(id=12, pid=42, titulo='Juego'),
+                                         dict(id=14, pid=24, titulo='Otra ventana')]
+        v.gaming = SimpleNamespace(perfil={'vision': True, 'render': 'reducido', 'nombre': 'Juego'},
+                                   perfiles={}, sesiones=SimpleNamespace(pid=42), objetivo=lambda: None)
+        try:
+            self.assertFalse(v.compartirFuenteVision('ventana', 1, []))
+            self.assertTrue(v.compartirFuenteVision('ventana', 0, []))
+            self.assertTrue(v.analizarCompartidaVision('Describe el inventario'))
+            self.assertIn('Mantén su ventana activa', v.capturaEstado)
+            v.detenerVision()
+        finally:
+            v.gaming = None
+
+    @unittest.skipUnless(os.name == 'nt', 'Captura de escritorio de Windows')
     def test_sesion_vision_fija_fuente_y_descarta_muestra_tras_detener(self):
         v = self.ventana
         v.hablante.esperando.return_value = False

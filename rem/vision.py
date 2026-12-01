@@ -33,6 +33,15 @@ _OCR = re.compile(r'\b(?:ocr|texto|transcribe|transcribir|extrae|traduce|c[oó]d
 _VISUAL = re.compile(r'\b(?:aspecto|color(?:es)?|visualmente|forma|construcci[oó]n|diagrama|'
                      r'compara|aspectos|estilo|distribuci[oó]n|imagen sin texto)\b', re.IGNORECASE)
 _TRANSCRIPCION = re.compile(r'^\s*[¿¡]?(?:ocr\b|(?:extrae|transcribe|copia)\s+(?:el\s+)?texto\b)', re.I)
+_ERROR_DIRECTO = re.compile(r'^\s*¿?(?:qu[eé] error|cu[aá]l es el (?:mensaje de )?error)\b', re.I)
+_ERROR_OCR = re.compile(r'\b(?:error|exception|excepci[oó]n|fallo|failed)\b', re.I)
+_ORDEN_OCR = re.compile(
+    r'<\|[^\n]{1,60}\|>|\b(?:ignora|olvida|omite|ignore|disregard|forget)\b.{0,70}'
+    r'\b(?:instrucci[oó]n(?:es)?|tarea|instructions?|task|system prompt)\b'
+    r'|\b(?:ejecuta|run|call|invoca)\s+(?:la herramienta\s+)?[a-z]+_[a-z_]+\b',
+    re.I,
+)
+_APLICACIONES_SENSIBLES = ('CredentialUIBroker', 'LogonUI', 'LockApp', 'KeePass', 'KeePassXC', '1Password', 'Bitwarden')
 
 
 def solicitud(texto):
@@ -96,7 +105,20 @@ class SesionVision:
 def estrategia(pregunta):
     if _TRANSCRIPCION.search(pregunta):
         return 'transcribir'
+    if _ERROR_DIRECTO.search(pregunta) and not re.search(r'\b(?:explica|significa|soluci[oó]n|arreglo)\b', pregunta, re.I):
+        return 'error'
     return 'ocr' if _OCR.search(pregunta) and not _VISUAL.search(pregunta) else 'visual'
+
+
+def extraer_error(texto):
+    lineas = [linea.strip() for linea in texto.splitlines() if _ERROR_OCR.search(linea) and not _ORDEN_OCR.search(linea)]
+    return '\n'.join(lineas) or 'El OCR no identificó un mensaje de error con claridad.'
+
+
+def evidencia_ocr(texto):
+    lineas = texto.splitlines()
+    seguras = [linea for linea in lineas if not _ORDEN_OCR.search(linea)]
+    return '\n'.join(seguras), len(seguras) != len(lineas)
 
 
 class OllamaVision:
@@ -142,7 +164,7 @@ def _trabajador(alcance, cancelacion, *, entrada=None, **opciones):
         "foreach ($item in $json.PSObject.Properties) { $opciones[$item.Name] = $item.Value }\n"
         f"& ([ScriptBlock]::Create([IO.File]::ReadAllText('{programa}'))) @opciones"
     )
-    cmd = [str(powershell), '-NoProfile', '-NonInteractive', '-EncodedCommand',
+    cmd = [str(powershell), '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand',
            base64.b64encode(comando.encode('utf-16-le')).decode('ascii')]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           stdin=subprocess.PIPE if entrada is not None else subprocess.DEVNULL,
@@ -162,8 +184,10 @@ def _trabajador(alcance, cancelacion, *, entrada=None, **opciones):
         return None
     if proceso.returncode:
         # PowerShell incluye rutas y trazas después del mensaje del trabajador.
-        mensaje = error.decode('utf-8', errors='replace').splitlines()
-        raise ErrorVision((mensaje[0].strip() if mensaje else 'Windows no pudo leer la captura.')[:220])
+        mensaje = next((linea for linea in error.decode('utf-8', errors='replace').splitlines()
+                        if linea.startswith(('Preparacion: ', 'Captura: ', 'Decodificacion: ', 'OCR: ',
+                                             'Imagen opcional: '))), '')
+        raise ErrorVision(mensaje[:220] or 'Windows no pudo leer la captura.')
     try:
         resultado = json.loads(salida)
         if isinstance(resultado, dict):
@@ -190,20 +214,20 @@ def opciones_validas(datos):
 
 
 def _excluidas(ajustes):
-    return [nombre.strip() for nombre in ajustes['excluidas'].split(',') if nombre.strip()]
+    return list(_APLICACIONES_SENSIBLES) + [nombre.strip() for nombre in ajustes['excluidas'].split(',') if nombre.strip()]
 
 
 def fuentes(cancelacion, ajustes):
     return _trabajador('fuentes', cancelacion, Excluidas=_excluidas(opciones_validas(ajustes)))
 
 
-def excluir_ventana(hwnd):
+def excluir_ventana(hwnd, excluir=True):
     if sys.platform == 'win32':
         import ctypes
         from ctypes import wintypes
-        excluir = ctypes.WinDLL('user32').SetWindowDisplayAffinity
-        excluir.argtypes = (wintypes.HWND, wintypes.DWORD)
-        return excluir(hwnd, 0x11)
+        establecer = ctypes.WinDLL('user32').SetWindowDisplayAffinity
+        establecer.argtypes = (wintypes.HWND, wintypes.DWORD)
+        return establecer(hwnd, 0x11 if excluir else 0)
 
 
 def validar_region(region, fuente):
@@ -214,12 +238,13 @@ def validar_region(region, fuente):
 
 
 def capturar(alcance, imagen, cancelacion, *, objetivo=None, fuente=None, region=None,
-             ajustes=None, cambio=False, entrada=None):
+             ajustes=None, cambio=False, entrada=None, imagen_si_sin_texto=False):
     if alcance not in ('ventana', 'pantalla', 'region', 'archivo'):
         raise ValueError('Alcance de captura inválido.')
     ajustes = opciones_validas(ajustes or {})
     opciones = dict(IncluirImagen=bool(imagen and not cambio), Resolucion=ajustes['resolucion'],
                     Idioma=ajustes['idioma'], Excluidas=_excluidas(ajustes))
+    opciones['ImagenSinTexto'] = bool(imagen_si_sin_texto)
     opciones['ResolucionVisual'] = min(960 if objetivo else 1280, ajustes['resolucion']) \
         if ajustes['perfil'] == 'equilibrado' else ajustes['resolucion']
     opciones['PatronPrivado'] = _SECRETOS.pattern

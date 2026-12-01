@@ -123,6 +123,7 @@ class Ventana(QObject):
         self._ultima_captura = None
         self._fuentes_vision = {'ventanas': [], 'pantallas': []}
         self._carga_fuentes = None
+        self._ventanas_excluidas = set()
         self._sesion_vision = None
         self._muestra_vision = None
         self._vision_aviso = ''
@@ -552,7 +553,7 @@ class Ventana(QObject):
             return False
         perfil = self.gaming.perfil if self.gaming else None
         if perfil and (alcance != 'ventana' or not perfil['vision']
-                       or (fuente['id'], fuente['pid']) != self.gaming.objetivo()):
+                       or fuente['pid'] != self.gaming.sesiones.pid):
             return False
         datos = {'fuente': fuente, 'region': region or None}
         try:
@@ -579,6 +580,7 @@ class Ventana(QObject):
         if self._muestra_vision:
             self._muestra_vision.cancelar()
             self._muestra_vision = None
+            self._restaurar_ventanas_vision()
 
     def _vision_en_silencio(self):
         return (self.cerrando or self.enTurno or self._micro is not None or self.confirmacion or self._borrador
@@ -621,6 +623,7 @@ class Ventana(QObject):
         if token is not self._muestra_vision or sesion is not self._sesion_vision:
             return
         self._muestra_vision = None
+        self._restaurar_ventanas_vision()
         if firma is None:
             self.detenerVision()
             self._vision_aviso = 'Fuente compartida no disponible o bloqueada. Selecciónala de nuevo.'
@@ -698,9 +701,9 @@ class Ventana(QObject):
 
     @Slot(object)
     def _guardar_ultima_captura(self, datos):
-        token, evidencia = datos
+        token, evidencia, pregunta = datos
         if token is self.cancelacion and not token.cancelada:
-            self._ultima_captura = evidencia
+            self._ultima_captura = evidencia, pregunta
             self._vence_captura.start()
             self.capturaCambiada.emit()
 
@@ -914,7 +917,14 @@ class Ventana(QObject):
         if QGuiApplication.platformName() == 'windows':
             for ventana in QGuiApplication.topLevelWindows():
                 if ventana.isVisible():
-                    excluir_ventana(int(ventana.winId()))
+                    hwnd = int(ventana.winId())
+                    if excluir_ventana(hwnd):
+                        self._ventanas_excluidas.add(hwnd)
+
+    def _restaurar_ventanas_vision(self):
+        for hwnd in self._ventanas_excluidas:
+            excluir_ventana(hwnd, excluir=False)
+        self._ventanas_excluidas.clear()
 
     def _ejecutar_captura(self):
         trabajo, self._trabajo_captura = self._trabajo_captura, None
@@ -929,6 +939,7 @@ class Ventana(QObject):
 
     @Slot()
     def _fin_captura(self):
+        self._restaurar_ventanas_vision()
         self._mostrar_captura('')
 
     @Property(bool, notify=mascotaCambiada)
@@ -1346,10 +1357,14 @@ class Ventana(QObject):
             permiso = 'pantalla' if alcance == 'region' else alcance
             metodo_vision = estrategia(pregunta)
             if perfil and alcance not in ('archivo', 'ultima'):
-                objetivo = self.gaming.objetivo()
                 fuente = datos_vision.get('fuente')
-                if (alcance != 'ventana' or not perfil['vision'] or not objetivo
-                        or (fuente and (fuente['id'], fuente['pid']) != objetivo)):
+                if alcance == 'ventana' and perfil['vision']:
+                    if fuente:
+                        if fuente['pid'] == self.gaming.sesiones.pid:
+                            objetivo = fuente['id'], fuente['pid']
+                    else:
+                        objetivo = self.gaming.objetivo()
+                if not objetivo:
                     motivo = 'Gaming solo permite leer la ventana activa del juego con permiso en su perfil y en Visión.'
                     self.chat.agregar('Aviso', motivo)
                     self.mostrar_estado(motivo, 'aviso')
@@ -1357,7 +1372,7 @@ class Ventana(QObject):
                         self.espera_voz.start()
                     return
             if (not self.visionDisponible or not ajustes_vision.get(permiso, alcance in ('archivo', 'ultima'))
-                    or (metodo_vision != 'transcribir' and ajustes_vision['perfil'] != 'ligero'
+                    or (metodo_vision not in ('transcribir', 'error') and ajustes_vision['perfil'] != 'ligero'
                         and not host_local(self.cfg['ollama']['host']))):
                 motivo = ('Activa el permiso correspondiente en Ajustes → Visión y usa Ollama local.'
                           if self.visionDisponible else 'La visión de escritorio está disponible en Windows.')
@@ -1440,11 +1455,13 @@ class Ventana(QObject):
 
             try:
                 if vision:
+                    anterior = ''
                     try:
                         incluir = (ajustes_vision['imagen'] and ajustes_vision['perfil'] != 'ligero'
-                                   and metodo_vision == 'visual' and (not perfil or ajustes_vision['juego']))
+                                   and metodo_vision in ('ocr', 'visual') and (not perfil or ajustes_vision['juego']))
+                        solo_fallback = metodo_vision == 'ocr'
                         if alcance == 'ultima':
-                            evidencia = ultima_captura
+                            evidencia, anterior = ultima_captura
                         elif alcance == 'archivo':
                             evidencia = []
                             for origen in datos_vision['entradas']:
@@ -1452,22 +1469,24 @@ class Ventana(QObject):
                                     return
                                 imagen = self._codificar_imagen(origen, ajustes_vision['resolucion'])
                                 lectura = capturar('archivo', incluir, cancelacion, entrada=imagen,
-                                                   ajustes=ajustes_vision)
+                                                   ajustes=ajustes_vision, imagen_si_sin_texto=solo_fallback)
                                 if lectura is None:
                                     return
                                 evidencia.append(lectura)
                         else:
                             evidencia = capturar(alcance, incluir, cancelacion, objetivo=objetivo,
-                                                 ajustes=ajustes_vision, **datos_vision)
+                                                 ajustes=ajustes_vision, imagen_si_sin_texto=solo_fallback,
+                                                 **datos_vision)
                     finally:
                         self.s.fin_captura.emit()
                     if evidencia is None or cancelacion.cancelada:
                         return
                     with self._llm_gaming, self._contexto_gaming(perfil, sesion, vision=True):
                         resultado = self.cerebro.responder_pantalla(pregunta, evidencia, al_texto=texto_recibido,
-                                                                   cancelacion=cancelacion, ajustes=ajustes_vision)
+                                                                   cancelacion=cancelacion, ajustes=ajustes_vision,
+                                                                   anterior=anterior)
                     if alcance != 'ultima' and not resultado.get('error'):
-                        self.s.vision_evidencia.emit((cancelacion, evidencia))
+                        self.s.vision_evidencia.emit((cancelacion, evidencia, pregunta))
                     muestras = evidencia if isinstance(evidencia, list) else [evidencia]
                     metricas = resultado.setdefault('metricas', {})
                     for clave in ('captura_ms', 'ocr_ms', 'cpu_ms', 'pico_mib'):
