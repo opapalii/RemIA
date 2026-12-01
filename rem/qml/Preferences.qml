@@ -20,6 +20,7 @@ Drawer {
     property var valores: ({})
     property var herramientas: ({})
     property var consultas: ({})
+    signal inspeccionarMemoria()
 
     function cargar() {
         resultado = ""
@@ -412,6 +413,13 @@ Drawer {
                         text: "Memoria episódica"
                         checked: ajustes.rem.opcionesPersonaje.episodios
                         onClicked: ajustes.rem.cambiarPersonaje("episodios", checked)
+                    }
+                    CommandButton {
+                        Layout.fillWidth: true
+                        enabled: ajustes.rem.memoriaDisponible && !ajustes.rem.memoriaOcupada
+                        text: "Inspeccionar memoria"
+                        glyph: "memoria"
+                        onClicked: ajustes.inspeccionarMemoria()
                     }
                     Ayuda {
                         text: "Con la memoria local activa, escribe «Guarda como pendiente: probar el capítulo dos». También admite proyecto, conversación, acontecimiento y preferencia. Usa «¿Dónde lo dejamos?», «Actualiza el recuerdo sobre capítulo a probar el final» o «Borra el recuerdo sobre capítulo»."

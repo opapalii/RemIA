@@ -6,7 +6,9 @@ Item {
     required property string autor
     required property string mensaje
     required property string formato
+    required property bool conRecuerdos
     required property real ancho
+    signal mostrarRecuerdos()
     readonly property bool propia: autor === "Tú"
     readonly property bool aviso: autor === "Aviso"
     readonly property int separacion: 10
@@ -49,7 +51,7 @@ Item {
         x: fila.propia ? avatar.x - width - fila.separacion : avatar.width + fila.separacion
         y: firma.implicitHeight + 7
         width: Math.max(55, Math.min(fila.width - 55, fila.width * .83, cuerpo.implicitWidth + 30))
-        height: cuerpo.contentHeight + 22
+        height: cuerpo.contentHeight + 22 + (fila.conRecuerdos ? usados.implicitHeight : 0)
         radius: 16
         color: fila.aviso ? "#fff2f8" : fila.propia ? "#eae2fa" : "#ffffff"
         border.width: 1
@@ -78,6 +80,15 @@ Item {
                 if (fila.formato.startsWith('<div id="fuentesConsulta">') && link.startsWith("https://"))
                     Qt.openUrlExternally(link)
             }
+        }
+        ToolButton {
+            id: usados
+            x: 7
+            y: cuerpo.y + cuerpo.contentHeight
+            visible: fila.conRecuerdos
+            text: "Recuerdos usados"
+            font.pixelSize: 12
+            onClicked: fila.mostrarRecuerdos()
         }
     }
 }

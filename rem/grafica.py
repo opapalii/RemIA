@@ -29,6 +29,7 @@ from .galeria import Galeria
 from .gaming import Gaming, atajo, perfiles_validos
 from .habla import Hablante, MotorChatterbox, Reproductor
 from .herramientas import Registro, consulta_local
+from .inspector_memoria import operar as operar_memoria
 from .live2d import preparar, web_disponible
 from .memoria import SQLiteMemoryService
 from .ollama import Cancelacion
@@ -56,6 +57,7 @@ class Senales(QObject):
     metricas = Signal(object)
     consulta = Signal(object)
     agenda = Signal(str, bool)
+    inspector_memoria = Signal(object)
 
 
 class Ventana(QObject):
@@ -74,6 +76,8 @@ class Ventana(QObject):
     personajeCambiado = Signal()
     propuestaCambiada = Signal()
     consultaCambiada = Signal()
+    memoriaCambiada = Signal()
+    memoriaResultado = Signal('QVariantMap')
 
     def __init__(self):
         super().__init__()
@@ -131,6 +135,8 @@ class Ventana(QObject):
                 self.personaje.restaurar(self.cerebro.memoria.estado_personaje())
             except Exception as e:
                 avisos.append('No he podido abrir la memoria: ' + str(e))
+        self._memoria_local = self.cerebro.memoria
+        self._memoria_ocupada = False
 
         self.cancelacion = None
         self.ocupada = self.manos = self.cerrando = False
@@ -168,6 +174,7 @@ class Ventana(QObject):
         self.s.expresion.connect(self._expresion_texto)
         self._rendimiento = Rendimiento(self)
         self.s.metricas.connect(self._metricas_turno)
+        self.s.inspector_memoria.connect(self._resultado_inspector_memoria)
         self.hablante.oyentes.append(self.evento_voz)
         for aviso in avisos:
             self.chat.agregar('Aviso', aviso)
@@ -781,6 +788,59 @@ class Ventana(QObject):
         self._rendimiento.latencia('token', metricas.get('primer_token_s'))
         self._rendimiento.latencia('fragmento', metricas.get('primer_fragmento_s'))
         self._rendimiento.latencia('respuesta', metricas.get('total_s'))
+        self.chat.registrar_memoria(metricas.get('memoria_referencias'), metricas.get('memoria_gaming'))
+
+    @Property(bool, notify=memoriaCambiada)
+    def memoriaDisponible(self):
+        return self._memoria_local is not None
+
+    @Property(bool, notify=memoriaCambiada)
+    def memoriaOcupada(self):
+        return self._memoria_ocupada
+
+    @Slot(str, 'QVariantMap', result=bool)
+    def operarMemoria(self, accion, datos):
+        if self._memoria_ocupada or self.cerrando:
+            return False
+        memoria = self._memoria_local
+        traza = self.chat.trazas_memoria.get(datos.get('fila')) if accion == 'traza' else None
+        if accion in ('exportar', 'importar'):
+            datos['ruta'] = QUrl(datos['url']).toLocalFile()
+        self._memoria_ocupada = True
+        self.memoriaCambiada.emit()
+
+        def trabajo():
+            try:
+                if traza and traza[1] and Path(traza[1]).is_file():
+                    with SQLiteMemoryService(traza[1]) as juego:
+                        resultado = {'traza': juego.consultar_usados(traza[0])}
+                elif traza and not traza[1] and memoria is not None:
+                    resultado = {'traza': memoria.consultar_usados(traza[0])}
+                elif accion == 'traza':
+                    resultado = {'traza': [], 'mensaje': 'Los recuerdos de esta respuesta no están disponibles.'}
+                elif memoria is None:
+                    resultado = {'error': 'Activa la memoria local y guarda los ajustes.'}
+                elif accion in ('actualizar', 'borrar', 'restaurar', 'categoria', 'importar'):
+                    with self._llm_gaming:
+                        resultado = operar_memoria(memoria, accion, datos)
+                        self.cerebro.reiniciar()
+                else:
+                    resultado = operar_memoria(memoria, accion, datos)
+            except Exception as error:
+                resultado = {'error': str(error)}
+            self.s.inspector_memoria.emit(dict(resultado, accion=accion))
+
+        threading.Thread(target=trabajo, name='RemIA inspector de memoria', daemon=True).start()
+        return True
+
+    @Slot(object)
+    def _resultado_inspector_memoria(self, resultado):
+        self._memoria_ocupada = False
+        if 'estado_personaje' in resultado:
+            self.personaje.restaurar(resultado.pop('estado_personaje'))
+            self.personajeCambiada.emit()
+        self.memoriaCambiada.emit()
+        self.memoriaResultado.emit(resultado)
 
     @Slot(str, bool)
     def mostrar_conexion(self, estado, conectada):
@@ -1070,6 +1130,8 @@ class Ventana(QObject):
                                                            al_evento=eventos_consulta,
                                                            cancelacion=cancelacion, markdown=True,
                                                            propuesta=propuesta if not perfil and host_local(self.cfg['ollama']['host']) else '')
+                        if perfil and self.cerebro.memoria and resultado.get('metricas', {}).get('memoria_referencias'):
+                            resultado['metricas']['memoria_gaming'] = self.cerebro.memoria.ruta
                 if resultado.get('error') and not cancelacion.cancelada:
                     error = str(resultado['error'])
                 if not cancelacion.cancelada and 'metricas' in resultado:
@@ -1355,6 +1417,8 @@ class Ventana(QObject):
                 palabra_activacion=None, conversacion_manos_libres=True):
         if self.enTurno or self.hablante.esperando() or self.manos:
             return 'Detén la voz o espera a que termine el turno.'
+        if self._memoria_ocupada:
+            return 'Espera a que termine la operación de memoria.'
         anterior = self.cerebro.memoria
         nueva = anterior
         nueva_cfg = copy.deepcopy(self.cfg)
@@ -1393,6 +1457,8 @@ class Ventana(QObject):
             self._pauta = None
             self.expresionCambiada.emit()
         self.cerebro.memoria = nueva if memoria else None
+        self._memoria_local = self.cerebro.memoria
+        self.memoriaCambiada.emit()
         if memoria and anterior is None:
             self.personaje.reiniciar()
             self.personaje.restaurar(estado_guardado)
@@ -1410,6 +1476,9 @@ class Ventana(QObject):
 
     @Slot(result=bool)
     def cerrar(self):
+        if self._memoria_ocupada:
+            self.mostrar_estado('Espera a que termine la operación de memoria', 'aviso')
+            return False
         if self.ocupada:
             self.cancelar()
             self.mostrar_estado('Espera a que termine la cancelación', 'cancelando')

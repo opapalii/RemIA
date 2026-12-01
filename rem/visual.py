@@ -30,11 +30,12 @@ def markdown(texto):
 
 class Conversacion(QAbstractListModel):
     ultimaCambiada = Signal()
-    roles = {257: b'autor', 258: b'mensaje', 259: b'formato'}
+    roles = {257: b'autor', 258: b'mensaje', 259: b'formato', 260: b'conRecuerdos'}
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.filas = []
+        self.trazas_memoria = {}
         self.actual = None
         self.pendiente = ''
         self.enlaces_consulta = None
@@ -54,6 +55,8 @@ class Conversacion(QAbstractListModel):
 
     def data(self, index, role):
         if index.isValid() and role in self.roles:
+            if role == 260:
+                return index.row() in self.trazas_memoria
             return self.filas[index.row()][role - 257]
         return None
 
@@ -90,6 +93,14 @@ class Conversacion(QAbstractListModel):
         indice = self.index(self.actual, 0)
         self.dataChanged.emit(indice, indice, [258, 259])
         self.ultimaCambiada.emit()
+
+    def registrar_memoria(self, referencias, ruta):
+        if referencias:
+            self.volcar()
+            if self.actual is not None:
+                self.trazas_memoria[self.actual] = (referencias, ruta)
+                indice = self.index(self.actual, 0)
+                self.dataChanged.emit(indice, indice, [260])
 
     def terminar(self):
         self.timer.stop()

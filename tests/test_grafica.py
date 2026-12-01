@@ -130,6 +130,34 @@ class PruebasGrafica(unittest.TestCase):
         self.assertIn('font-weight:', html)
         self.assertIn('ilusión', html)
 
+    def test_inspector_listado_y_traza_por_respuesta(self):
+        from PySide6.QtCore import QObject
+        from rem.memoria import SQLiteMemoryService
+
+        v = self.ventana
+        with SQLiteMemoryService(":memory:") as memoria:
+            v._memoria_local = memoria
+            identificador = memoria.guardar_recuerdo("bebida", "Café")
+            nota = memoria.listar_recuerdos()[0]
+            v.chat.iniciar_turno("¿Qué bebida prefiero?")
+            v.chat.insertar("Café.")
+            v._metricas_turno({"memoria_referencias": [(identificador, nota.actualizado_en)]})
+            v.chat.terminar()
+            v.chat.iniciar_turno("Hola")
+            v.chat.insertar("¡Hola!")
+            v.chat.terminar()
+            self.assertTrue(v.chat.data(v.chat.index(1, 0), 260))
+            self.assertFalse(v.chat.data(v.chat.index(3, 0), 260))
+            v.show()
+            inspector = v.raiz.findChild(QObject, "inspectorMemoria")
+            with mock.patch.object(self.grafica.threading.Thread, 'start', lambda hilo: hilo.run()):
+                inspector.abrir(-1)
+                self.app.processEvents()
+                self.assertEqual(inspector.property("filas")[0]["valor"], "Café")
+                inspector.abrir(1)
+                self.app.processEvents()
+                self.assertEqual(inspector.property("traza")[0]["value"], "Café")
+
     def test_markdown_no_incrusta_imagenes_ni_html_crudo(self):
         from rem.visual import markdown
         html = markdown('![texto alternativo](file:///privado.png)\n\n<b>literal</b>')

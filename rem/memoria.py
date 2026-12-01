@@ -88,6 +88,8 @@ _MAX_ORIGEN = 100
 _MAX_RESUMEN = 12000
 _VIGENTE = "(expires_at IS NULL OR expires_at > ?)"
 _SIN_CAMBIO = object()
+_CAMPOS_RECUERDO = ("key", "value", "category", "source", "importance", "confidence",
+                   "active", "updated_at", "expires_at")
 
 
 def _ahora() -> str:
@@ -587,7 +589,7 @@ class SQLiteMemoryService:
     def actualizar_recuerdo(
         self, identificador: int, *, valor: Optional[str] = None,
         categoria: Optional[str] = None, importancia: Optional[int] = None,
-        confianza: Optional[float] = None, caduca_en=_SIN_CAMBIO,
+        confianza: Optional[float] = None, caduca_en=_SIN_CAMBIO, esperado=None,
     ) -> bool:
         if not isinstance(identificador, int) or isinstance(identificador, bool):
             raise MemoriaDatoInvalidoError("El identificador debe ser un entero.")
@@ -612,15 +614,14 @@ class SQLiteMemoryService:
             raise MemoriaSensibleError(
                 "La nueva categoría parece contener información sensible."
             )
-        cambios["updated_at"] = _ahora()
         conexion = self._conexion_activa()
         try:
+            fila = conexion.execute("SELECT * FROM memories WHERE id = ?", (identificador,)).fetchone()
+            if fila is None:
+                return False
+            if esperado is not None and fila["updated_at"] != esperado:
+                raise MemoriaDatoInvalidoError("El recuerdo cambió. Vuelve a abrir la ficha.")
             if {"value", "category", "expires_at"} & cambios.keys():
-                fila = conexion.execute(
-                    "SELECT * FROM memories WHERE id = ?", (identificador,)
-                ).fetchone()
-                if fila is None:
-                    return False
                 valor_final = cambios.get("value", fila["value"])
                 categoria_final = cambios.get("category", fila["category"])
                 if "value" in cambios and fila["category"] in ("explicit", "hecho", "preferencia") and fila["source"] == "user":
@@ -633,10 +634,13 @@ class SQLiteMemoryService:
                                        fila["source"], fila["importance"], fila["confidence"])
                 if categoria_final == "temporal" and not cambios.get("expires_at", fila["expires_at"]):
                     raise MemoriaDatoInvalidoError("Un recuerdo temporal necesita fecha de caducidad.")
+            if fila["active"] and all(fila[campo] == valor for campo, valor in cambios.items()):
+                return True
+            cambios["updated_at"] = _ahora()
             asignaciones = ", ".join(f"{campo} = ?" for campo in cambios)
-            parametros = list(cambios.values()) + [identificador]
+            parametros = [*cambios.values(), identificador, fila["updated_at"]]
             cursor = conexion.execute(
-                f"UPDATE memories SET {asignaciones}, active = 1 WHERE id = ?",
+                f"UPDATE memories SET {asignaciones}, active = 1 WHERE id = ? AND updated_at = ?",
                 parametros,
             )
             conexion.commit()
@@ -712,6 +716,21 @@ class SQLiteMemoryService:
         )]
 
     @_serializar
+    def consultar_usados(self, referencias):
+        conexion = self._conexion_activa()
+        usados = []
+        for identificador, fecha in referencias:
+            fila = conexion.execute(
+                """SELECT value, category, source, updated_at FROM memories WHERE id = ? AND updated_at = ?
+                   UNION ALL
+                   SELECT value, category, source, updated_at FROM memory_revisions
+                   WHERE memory_id = ? AND updated_at = ? LIMIT 1""",
+                (identificador, fecha, identificador, fecha),
+            ).fetchone()
+            usados.append(dict(fila) if fila else None)
+        return usados
+
+    @_serializar
     def activar_categoria(self, categoria, activa):
         categoria = self._texto("La categoría", categoria, _MAX_CATEGORIA)
         conexion = self._conexion_activa()
@@ -727,7 +746,7 @@ class SQLiteMemoryService:
         )]
 
     @_serializar
-    def restaurar_revision(self, identificador, revision):
+    def restaurar_revision(self, identificador, revision, *, esperado=None):
         conexion = self._conexion_activa()
         with conexion:
             fila = conexion.execute(
@@ -735,12 +754,17 @@ class SQLiteMemoryService:
             ).fetchone()
             if fila is None:
                 return False
+            actual = conexion.execute("SELECT * FROM memories WHERE id = ?", (identificador,)).fetchone()
+            campos = tuple(k for k in _CAMPOS_RECUERDO if k != "updated_at")
+            if actual is None or esperado is not None and actual["updated_at"] != esperado:
+                return False
+            if all(actual[k] == fila[k] for k in campos):
+                return True
             try:
                 conexion.execute(
                     """UPDATE memories SET key=?, value=?, category=?, source=?, importance=?, confidence=?,
-                       active=?, expires_at=?, updated_at=? WHERE id=?""",
-                    (*[fila[k] for k in ("key", "value", "category", "source", "importance", "confidence",
-                                         "active", "expires_at")], _ahora(), identificador),
+                       active=?, expires_at=?, updated_at=? WHERE id=? AND updated_at=?""",
+                    (*[fila[k] for k in campos], _ahora(), identificador, actual["updated_at"]),
                 )
             except sqlite3.IntegrityError as error:
                 raise MemoriaDatoInvalidoError("La revisión entra en conflicto con otro recuerdo.") from error
@@ -748,12 +772,120 @@ class SQLiteMemoryService:
         return True
 
     @_serializar
-    def eliminar_recuerdo(self, identificador: int) -> bool:
+    def exportar(self):
+        conexion = self._conexion_activa()
+        with conexion:
+            conexion.execute("BEGIN")
+            return {
+                "formato": "RemIA/memoria/1",
+                "recuerdos": [dict(f) for f in conexion.execute("SELECT * FROM memories ORDER BY id")],
+                "revisiones": [dict(f) for f in conexion.execute("SELECT * FROM memory_revisions ORDER BY id")],
+                "resumenes": [dict(f) for f in conexion.execute("SELECT * FROM conversation_summaries ORDER BY id")],
+                "categorias_desactivadas": self.categorias_desactivadas(),
+                "narrativa": self.estado_personaje(),
+            }
+
+    def _campos_importados(self, fila):
+        datos = self._validar_recuerdo(*[fila[campo] for campo in _CAMPOS_RECUERDO[:6]])
+        if type(fila["active"]) is not int or fila["active"] not in (0, 1):
+            raise MemoriaDatoInvalidoError("El estado del recuerdo no es válido.")
+        modificacion = self._caducidad(fila["updated_at"])
+        caducidad = self._caducidad(fila["expires_at"])
+        if not modificacion or (datos[2] == "temporal" and not caducidad):
+            raise MemoriaDatoInvalidoError("Las fechas del recuerdo no son válidas.")
+        return (*datos, fila["active"], modificacion, caducidad)
+
+    @_serializar
+    def importar(self, archivo):
+        """Fusiona una exportación sin reemplazar ninguna fila existente."""
+        if not isinstance(archivo, dict) or archivo.get("formato") != "RemIA/memoria/1":
+            raise MemoriaDatoInvalidoError("El archivo no es una exportación de memoria de RemIA.")
+        conexion = self._conexion_activa()
+        ids = {}
+        omitidos = 0
+        try:
+            with conexion:
+                conexion.execute("BEGIN IMMEDIATE")
+                for nombre in ("recuerdos", "revisiones", "resumenes", "categorias_desactivadas"):
+                    if not isinstance(archivo[nombre], list):
+                        raise ValueError(nombre)
+                vistos = set()
+                for fila in archivo["recuerdos"]:
+                    anterior = fila["id"]
+                    if type(anterior) is not int or anterior < 1 or anterior in vistos:
+                        raise ValueError("Identificador de exportación inválido")
+                    vistos.add(anterior)
+                    if fila["kind"] not in ("explicit", "preference"):
+                        raise ValueError("Tipo de recuerdo inválido")
+                    datos = self._campos_importados(fila)
+                    creado = self._caducidad(fila["created_at"])
+                    if creado is None:
+                        raise ValueError("Falta la fecha de creación")
+                    if conexion.execute("SELECT id FROM memories WHERE kind = ? AND key = ?",
+                                        (fila["kind"], datos[0])).fetchone():
+                        omitidos += 1
+                        continue
+                    cursor = conexion.execute(
+                        """INSERT INTO memories (kind, key, value, category, source, importance, confidence,
+                           active, updated_at, expires_at, created_at, last_used_at)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (fila["kind"], *datos, creado, self._caducidad(fila["last_used_at"])),
+                    )
+                    ids[anterior] = cursor.lastrowid
+                for fila in archivo["revisiones"]:
+                    anterior = fila["memory_id"]
+                    if type(anterior) is not int or anterior not in vistos:
+                        raise ValueError("Revisión sin recuerdo")
+                    datos = self._campos_importados(fila)
+                    if anterior in ids:
+                        conexion.execute(
+                            """INSERT INTO memory_revisions (memory_id, key, value, category, source,
+                               importance, confidence, active, updated_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                            (ids[anterior], *datos),
+                        )
+                for fila in archivo["resumenes"]:
+                    resumen = self._texto("El resumen", fila["summary"], _MAX_RESUMEN)
+                    sesion = self._texto("La sesión", fila["session_id"], _MAX_CLAVE)
+                    inicio = self._texto("El inicio", fila["start_at"], _MAX_CLAVE)
+                    fin = self._texto("El fin", fila["end_at"], _MAX_CLAVE)
+                    cantidad, importancia = fila["message_count"], fila["importance"]
+                    if (parece_sensible(sesion, resumen) or type(cantidad) is not int or cantidad < 0
+                            or type(importancia) is not int or not 1 <= importancia <= 5):
+                        raise ValueError("Resumen inválido")
+                    if not conexion.execute(
+                        """SELECT 1 FROM conversation_summaries
+                           WHERE session_id=? AND summary=? AND start_at=? AND end_at=?""",
+                        (sesion, resumen, inicio, fin),
+                    ).fetchone():
+                        conexion.execute(
+                            """INSERT INTO conversation_summaries
+                               (session_id, summary, start_at, end_at, message_count, importance, created_at, updated_at)
+                               VALUES (?,?,?,?,?,?,?,?)""",
+                            (sesion, resumen, inicio, fin, cantidad, importancia,
+                             self._caducidad(fila["created_at"]), self._caducidad(fila["updated_at"])),
+                        )
+                for categoria in archivo["categorias_desactivadas"]:
+                    categoria = self._texto("La categoría", categoria, _MAX_CATEGORIA)
+                    conexion.execute("INSERT OR IGNORE INTO memory_disabled_categories VALUES (?)", (categoria,))
+                narrativa = archivo["narrativa"]
+                if not isinstance(narrativa, dict):
+                    raise ValueError("Estado narrativo inválido")
+                if narrativa:
+                    conexion.execute("INSERT OR IGNORE INTO character_state VALUES (1, ?)",
+                                     (json.dumps(narrativa, allow_nan=False),))
+        except (KeyError, ValueError, TypeError, sqlite3.Error) as error:
+            raise MemoriaDatoInvalidoError(f"El archivo de memoria contiene datos inválidos: {error}") from error
+        self._pendientes.set()
+        return len(ids), omitidos
+
+    @_serializar
+    def eliminar_recuerdo(self, identificador: int, *, esperado=None) -> bool:
         if not isinstance(identificador, int) or isinstance(identificador, bool):
             raise MemoriaDatoInvalidoError("El identificador debe ser un entero.")
         conexion = self._conexion_activa()
         try:
-            cursor = conexion.execute("DELETE FROM memories WHERE id = ?", (identificador,))
+            cursor = conexion.execute("DELETE FROM memories WHERE id = ? AND (? IS NULL OR updated_at = ?)",
+                                      (identificador, esperado, esperado))
             conexion.commit()
             return cursor.rowcount == 1
         except sqlite3.Error as error:

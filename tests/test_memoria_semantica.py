@@ -6,7 +6,8 @@ from pathlib import Path
 
 from rem import config
 from rem.cerebro import Cerebro, construir_sistema
-from rem.memoria import SQLiteMemoryService
+from rem.inspector_memoria import operar
+from rem.memoria import MemoriaDatoInvalidoError, SQLiteMemoryService
 from rem.recuperacion import consulta_contextual
 
 
@@ -71,7 +72,8 @@ class MemoriaSemanticaTests(unittest.TestCase):
             traza = {}
             sistema = construir_sistema(recuerdos=recuerdos, presupuesto_memoria=270, traza=traza)
             base = construir_sistema()
-            self.assertEqual(traza, {"ids": [corto], "cota_tokens": len(sistema[len(base):].encode())})
+            self.assertEqual(traza["ids"], [corto])
+            self.assertEqual(traza["cota_tokens"], len(sistema[len(base):].encode()))
             self.assertNotIn("🎨", sistema)
             self.assertLessEqual(traza["cota_tokens"], 270)
             self.assertEqual(construir_sistema(recuerdos=recuerdos, presupuesto_memoria=0), base)
@@ -111,3 +113,30 @@ class MemoriaSemanticaTests(unittest.TestCase):
             self.assertEqual(len(memoria.listar_recuerdos(incluir_inactivos=True)), 2)
             memoria.eliminar_recuerdo(actual.id)
             self.assertFalse(memoria.revisiones(actual.id))
+
+    def test_importa_exportacion_local_sin_sobrescribir_y_rechaza_archivo_parcial(self):
+        with tempfile.TemporaryDirectory() as carpeta, SQLiteMemoryService(":memory:") as origen:
+            ruta = str(Path(carpeta) / "memoria.json")
+            identidad = origen.guardar_recuerdo("bebida", "Café", categoria="preferencia")
+            referencia = [(identidad, origen.listar_recuerdos()[0].actualizado_en)]
+            origen.actualizar_recuerdo(identidad, valor="Té")
+            self.assertEqual(origen.consultar_usados(referencia)[0]["value"], "Café")
+            origen.guardar_recuerdo("proyecto", "Lumen", categoria="proyecto")
+            origen.activar_categoria("proyecto", False)
+            origen.guardar_personaje({"intereses": {"música": 10}})
+            operar(origen, "exportar", {"ruta": ruta})
+            with SQLiteMemoryService(":memory:") as destino:
+                destino.guardar_recuerdo("proyecto", "Mi versión")
+                operar(destino, "importar", {"ruta": ruta})
+                self.assertEqual(destino.recuperar("proyecto"), "Mi versión")
+                self.assertEqual(destino.recuperar("bebida"), "Té")
+                importado = destino.buscar_recuerdos("bebida")[0]
+                self.assertEqual(destino.revisiones(importado.id)[0]["value"], "Café")
+                self.assertEqual(destino.estado_personaje(), origen.estado_personaje())
+                self.assertEqual(destino.categorias_desactivadas(), ["proyecto"])
+            archivo = origen.exportar()
+            archivo["recuerdos"][-1]["importance"] = 99
+            with SQLiteMemoryService(":memory:") as destino:
+                with self.assertRaises(MemoriaDatoInvalidoError):
+                    destino.importar(archivo)
+                self.assertFalse(destino.listar_recuerdos())

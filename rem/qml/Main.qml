@@ -405,7 +405,11 @@ ApplicationWindow {
                         add: Transition {
                             NumberAnimation { property: "opacity"; from: .4; to: 1; duration: 175 }
                         }
-                        delegate: Message { ancho: historial.width - 12 }
+                        delegate: Message {
+                            required property int index
+                            ancho: historial.width - 12
+                            onMostrarRecuerdos: inspectorMemoria.abrir(index)
+                        }
                     }
 
                     CommandButton {
@@ -591,6 +595,13 @@ ApplicationWindow {
     Preferences {
         id: preferencias
         rem: ventana.rem
+        onInspeccionarMemoria: inspectorMemoria.abrir(-1)
+    }
+
+    MemoriaSettings {
+        id: inspectorMemoria
+        rem: ventana.rem
+        parent: Overlay.overlay
     }
 
     Vestuario {
