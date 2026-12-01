@@ -466,6 +466,32 @@ class PruebasGrafica(unittest.TestCase):
         self.assertEqual(frases, ['Primera frase', 'Segunda frase', ''])
 
     @unittest.skipUnless(os.name == 'nt', 'Captura de escritorio de Windows')
+    def test_sesion_vision_fija_fuente_y_descarta_muestra_tras_detener(self):
+        v = self.ventana
+        v.hablante.esperando.return_value = False
+        v.cfg['vision'].update(ventana=True, perfil='avanzado', periodico=True)
+        elegida = dict(id=12, pid=42, titulo='Prueba')
+        v._fuentes_vision['ventanas'] = [elegida]
+        self.assertTrue(v.compartirFuenteVision('ventana', 0, []))
+        sesion = v._sesion_vision
+        self.assertIs(sesion.datos['fuente'], elegida)
+        self.assertTrue(v.visionCompartida)
+        self.assertIn('compartida', v.capturaEstado)
+        v.cfg['personaje']['silencio'] = True
+        v._muestrear_vision()
+        self.assertIsNone(v._muestra_vision)
+        v.cfg['personaje']['silencio'] = False
+        v._muestrear_vision()
+        token = v._muestra_vision
+        self.assertIsNotNone(token)
+        v.detenerVision()
+        self.assertTrue(token.cancelada)
+        v._recibir_cambio_vision((sesion, token, None))
+        self.assertFalse(v.visionCompartida)
+        self.assertEqual(v.capturaEstado, '')
+        self.assertEqual(v.visionAviso, '')
+
+    @unittest.skipUnless(os.name == 'nt', 'Captura de escritorio de Windows')
     def test_panel_vision_comparte_controles_y_detiene_una_captura_seleccionada(self):
         from PySide6.QtQuick import QQuickWindow
         v = self.ventana

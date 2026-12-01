@@ -39,7 +39,8 @@ from .rutinas import Almacen, PASOS, Rutina, describir_paso
 from .texto import limpiar_consulta, normalizar, sin_acentos
 from .rendimiento import Rendimiento
 from .visual import Conversacion, Envolvente
-from .vision import ErrorVision, capturar, estrategia, excluir_ventana, fuentes, host_local, opciones_validas, solicitud
+from .vision import (ErrorVision, SesionVision, capturar, estrategia, excluir_ventana, fuentes, host_local,
+                     opciones_validas, solicitud, validar_region)
 from .voz.activacion import Activacion, nombre_valido
 from .voz.servicio import Voz
 
@@ -55,6 +56,7 @@ class Senales(QObject):
     fin_captura = Signal()
     vision_evidencia = Signal(object)
     vision_fuentes = Signal(object)
+    vision_cambio = Signal(object)
     expresion = Signal(object)
     metricas = Signal(object)
     consulta = Signal(object)
@@ -121,6 +123,13 @@ class Ventana(QObject):
         self._ultima_captura = None
         self._fuentes_vision = {'ventanas': [], 'pantallas': []}
         self._carga_fuentes = None
+        self._sesion_vision = None
+        self._muestra_vision = None
+        self._vision_aviso = ''
+        self._vence_vision = QTimer(self, interval=300000, singleShot=True)
+        self._vence_vision.timeout.connect(self.detenerVision)
+        self._intervalo_vision = QTimer(self)
+        self._intervalo_vision.timeout.connect(self._muestrear_vision)
         self._vence_captura = QTimer(self, interval=300000, singleShot=True)
         self._vence_captura.timeout.connect(self._borrar_ultima_captura)
         self._cuenta_captura = QTimer(self, interval=3500, singleShot=True)
@@ -175,6 +184,7 @@ class Ventana(QObject):
         self.s.fin_captura.connect(self._fin_captura)
         self.s.vision_evidencia.connect(self._guardar_ultima_captura)
         self.s.vision_fuentes.connect(self._recibir_fuentes)
+        self.s.vision_cambio.connect(self._recibir_cambio_vision)
         self.s.texto.connect(self.agregar_texto)
         self.s.estado.connect(self.mostrar_estado)
         self.s.consulta.connect(self._mostrar_consulta)
@@ -277,7 +287,20 @@ class Ventana(QObject):
 
     @Property(str, notify=capturaCambiada)
     def capturaEstado(self):
-        return self._captura
+        if self._captura:
+            return self._captura
+        if self._sesion_vision:
+            nombre = {'ventana': 'Ventana', 'pantalla': 'Pantalla', 'region': 'Región'}
+            return nombre[self._sesion_vision.alcance] + ' compartida · 5 min máx.'
+        return ''
+
+    @Property(bool, notify=capturaCambiada)
+    def visionCompartida(self):
+        return self._sesion_vision is not None
+
+    @Property(str, notify=capturaCambiada)
+    def visionAviso(self):
+        return self._vision_aviso
 
     @Property(bool, notify=capturaCambiada)
     def ultimaCapturaDisponible(self):
@@ -470,7 +493,9 @@ class Ventana(QObject):
         except OSError as error:
             return f'No se guardaron los permisos: {error}'
         self.cfg['vision'] = opciones
-        self._borrar_ultima_captura()
+        self.detenerVision()
+        if self._carga_fuentes:
+            self._carga_fuentes.cancelar()
         self._fuentes_vision = {'ventanas': [], 'pantallas': []}
         return ''
 
@@ -515,6 +540,99 @@ class Ventana(QObject):
         if not fuente:
             return False
         return self._pedir_vision(alcance, pregunta, {'fuente': fuente, 'region': region or None})
+
+    @Slot(str, int, 'QVariantList', result=bool)
+    def compartirFuenteVision(self, alcance, indice, region):
+        if self.enTurno or not self.visionDisponible or alcance not in ('ventana', 'pantalla', 'region'):
+            return False
+        permiso = 'ventana' if alcance == 'ventana' else 'pantalla'
+        fuente = self._fuente_vision(alcance, indice)
+        opciones = self.cfg['vision']
+        if not fuente or not opciones[permiso]:
+            return False
+        perfil = self.gaming.perfil if self.gaming else None
+        if perfil and (alcance != 'ventana' or not perfil['vision']
+                       or (fuente['id'], fuente['pid']) != self.gaming.objetivo()):
+            return False
+        datos = {'fuente': fuente, 'region': region or None}
+        try:
+            if alcance == 'region':
+                validar_region(region, fuente)
+        except ErrorVision:
+            return False
+        self.detenerVision()
+        self._preparar_indicador()
+        self._sesion_vision = SesionVision(alcance, datos, time.monotonic() + 300)
+        self._vence_vision.start()
+        if opciones['perfil'] == 'avanzado' and opciones['periodico']:
+            self._intervalo_vision.start(opciones_validas(opciones)['intervalo'] * 1000)
+        self.capturaCambiada.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def analizarCompartidaVision(self, pregunta):
+        if self.enTurno or not self._sesion_vision:
+            return False
+        return self._pedir_vision('compartida', pregunta, {})
+
+    def _parar_muestra_vision(self):
+        if self._muestra_vision:
+            self._muestra_vision.cancelar()
+            self._muestra_vision = None
+
+    def _vision_en_silencio(self):
+        return (self.cerrando or self.enTurno or self._micro is not None or self.confirmacion or self._borrador
+                or self.cfg['personaje']['silencio'] or self.cfg['mascota']['modo'] == 'concentracion'
+                or self.hablante.esperando())
+
+    def _muestrear_vision(self):
+        sesion = self._sesion_vision
+        if (not sesion or self._muestra_vision or self._vision_en_silencio()
+                or not sesion.puede_muestrear(time.monotonic())):
+            return
+        opciones = dict(self.cfg['vision'])
+        perfil = self.gaming.perfil if self.gaming else None
+        objetivo = None
+        if perfil:
+            fuente = sesion.datos['fuente']
+            if (not opciones['juego'] or sesion.alcance != 'ventana' or not perfil['vision']
+                    or (fuente['id'], fuente['pid']) != self.gaming.objetivo()):
+                return
+            objetivo = (fuente['id'], fuente['pid'])
+        token = self._muestra_vision = Cancelacion()
+        sesion.muestras += 1
+        self._excluir_ventanas_vision()
+
+        def trabajo():
+            try:
+                resultado = capturar(sesion.alcance, False, token, objetivo=objetivo,
+                                     ajustes=opciones, cambio=True, **sesion.datos)
+                firma = resultado.get('firma', []) if resultado else []
+            except (ErrorVision, OSError):
+                firma = None
+            if not token.cancelada:
+                self.s.vision_cambio.emit((sesion, token, firma))
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    @Slot(object)
+    def _recibir_cambio_vision(self, datos):
+        sesion, token, firma = datos
+        if token is not self._muestra_vision or sesion is not self._sesion_vision:
+            return
+        self._muestra_vision = None
+        if firma is None:
+            self.detenerVision()
+            self._vision_aviso = 'Fuente compartida no disponible o bloqueada. Selecciónala de nuevo.'
+            self.capturaCambiada.emit()
+            return
+        if self._vision_en_silencio() or not sesion.observar(firma, time.monotonic()):
+            return
+        self._vision_aviso = 'Detecté un cambio en la fuente compartida.'
+        self.capturaCambiada.emit()
+        self.iniciar_turno('Cambio en la fuente compartida',
+                           ('compartida', 'Describe brevemente lo visible. Si no puedes identificarlo, indícalo.', {}),
+                           automatico=True)
 
     @Slot('QVariantList', str, result=bool)
     def analizarArchivosVision(self, urls, pregunta):
@@ -588,6 +706,11 @@ class Ventana(QObject):
 
     @Slot()
     def detenerVision(self):
+        self._parar_muestra_vision()
+        self._intervalo_vision.stop()
+        self._vence_vision.stop()
+        self._sesion_vision = None
+        self._vision_aviso = ''
         self._borrar_ultima_captura()
         if not self._en_vision or not self.cancelacion:
             return
@@ -1190,7 +1313,8 @@ class Ventana(QObject):
         self.iniciar_turno(texto)
         return True
 
-    def iniciar_turno(self, texto, peticion_vision=None):
+    def iniciar_turno(self, texto, peticion_vision=None, *, automatico=False):
+        self._parar_muestra_vision()
         rendimiento_anterior = self.cfg['rendimiento']['perfil']
         self._mostrar_consulta(None)
         propuesta = self.iniciativa.ultima if time.monotonic() <= self._propuesta_hasta else ''
@@ -1208,6 +1332,17 @@ class Ventana(QObject):
         ajustes_vision = dict(self.cfg['vision'], **opciones_validas(self.cfg['vision']))
         if vision:
             alcance, pregunta = vision[:2]
+            if alcance == 'compartida':
+                if not self._sesion_vision or time.monotonic() >= self._sesion_vision.vence:
+                    self.chat.agregar('Aviso', 'Comparte una fuente desde el panel Visión antes de consultarla.')
+                    if self.manos:
+                        self.espera_voz.start()
+                    return
+                alcance, datos_vision = self._sesion_vision.alcance, self._sesion_vision.datos
+                if not automatico:
+                    self._sesion_vision.espera_respuesta = False
+                    self._vision_aviso = ''
+                    self.capturaCambiada.emit()
             permiso = 'pantalla' if alcance == 'region' else alcance
             metodo_vision = estrategia(pregunta)
             if perfil and alcance not in ('archivo', 'ultima'):
@@ -1284,6 +1419,8 @@ class Ventana(QObject):
                 if cancelacion.cancelada:
                     return
                 self.s.texto.emit((cancelacion, fragmento))
+                if automatico and self.cfg['personaje']['silencio']:
+                    return
                 if voz_consulta:
                     fragmento = voz_consulta
                 if not cancelacion.cancelada and fragmento.strip() and not bloque_codigo(fragmento):
@@ -1362,7 +1499,7 @@ class Ventana(QObject):
             self._trabajo_captura = trabajo
             if objetivo:
                 self._mostrar_captura('Captura del juego en 3,5 s. Mantén su ventana activa.')
-            elif peticion_vision or alcance == 'ultima':
+            elif datos_vision or peticion_vision or alcance == 'ultima':
                 self._mostrar_captura('Preparando análisis local…')
                 self._cuenta_captura.start(150)
                 return
@@ -1592,8 +1729,8 @@ class Ventana(QObject):
         self.espera_voz.stop()
         if self.cancelacion:
             self.cancelacion.cancelar()
-        if self._en_vision:
-            self._borrar_ultima_captura()
+        if self._en_vision or self._sesion_vision:
+            self.detenerVision()
         self._pausa_expresion.stop()
         self._mostrar_pauta(None)
         self.responderConfirmacion(False)

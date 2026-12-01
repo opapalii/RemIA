@@ -34,6 +34,23 @@ class PruebasVision(unittest.TestCase):
         self.assertTrue(vision.host_local('http://[::1]:11434'))
         self.assertFalse(vision.host_local('https://127.0.0.1.ejemplo.invalid'))
         self.assertFalse(vision.host_local('http://127.0.0.1:11434/redirigir'))
+        self.assertEqual(vision.solicitud('pantalla compartida: ¿qué cambió?'), ('compartida', 'qué cambió'))
+        self.assertEqual(vision.solicitud('Última captura: describe el color'), ('ultima', 'describe el color'))
+        self.assertIsNone(vision.solicitud('Recuérdame qué vi en el juego'))
+
+    def test_sesion_limita_cambios_y_espera_respuesta(self):
+        sesion = vision.SesionVision('pantalla', {}, 300)
+        self.assertFalse(sesion.observar([0] * 256, 1))
+        self.assertFalse(sesion.observar([1] * 256, 2))
+        self.assertTrue(sesion.observar([511] * 256, 3))
+        self.assertFalse(sesion.puede_muestrear(65))
+        sesion.espera_respuesta = False
+        self.assertFalse(sesion.puede_muestrear(62))
+        self.assertTrue(sesion.puede_muestrear(63))
+        self.assertTrue(sesion.observar([0] * 256, 64))
+        sesion.espera_respuesta = False
+        self.assertFalse(sesion.puede_muestrear(150))
+        self.assertFalse(vision.SesionVision('pantalla', {}, 2).puede_muestrear(2))
 
     def preparar(self, capacidades):
         cfg = copy.deepcopy(config.PREDETERMINADA)

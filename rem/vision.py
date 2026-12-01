@@ -4,6 +4,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+from dataclasses import dataclass
 import re
 import subprocess
 import sys
@@ -17,6 +18,9 @@ _SOLICITUD = re.compile(
 )
 _ULTIMA = re.compile(r'^\s*[¿¡]?/?(?:ver\s+)?(?:la\s+)?[uú]ltima\s+(?:captura|imagen)'
                      r'\s*(?:[:;,]\s*(.*)|[.?!¿¡\s]*)$', re.I | re.S)
+_COMPARTIDA = re.compile(r'^\s*[¿¡]?/?(?:(?:ver|mira|lee)\s+)?(?:la\s+|el\s+)?'
+                         r'(?:pantalla compartida|ventana compartida|juego)'
+                         r'\s*(?:[:;,]\s*(.*)|[.?!¿¡\s]*)$', re.I | re.S)
 _SECRETOS = re.compile(
     r'\b(?:contrase(?:ñ|n)a|password|passphrase|credencial(?:es)?|api[ _-]?key|token de acceso|'
     r'access[ _-]?token|client[ _-]?secret|secret[ _-]?key|recovery codes?|c[oó]digo de verificaci[oó]n)\b'
@@ -32,6 +36,9 @@ _TRANSCRIPCION = re.compile(r'^\s*[¿¡]?(?:ocr\b|(?:extrae|transcribe|copia)\s+
 
 
 def solicitud(texto):
+    compartida = _COMPARTIDA.fullmatch(texto)
+    if compartida:
+        return 'compartida', ((compartida[1] or '').strip(' .?!¿¡') or 'Resume brevemente lo que se ve.')
     ultima = _ULTIMA.fullmatch(texto)
     if ultima:
         return 'ultima', ((ultima[1] or '').strip(' .?!¿¡') or 'Resume brevemente la última imagen.')
@@ -53,6 +60,37 @@ def host_local(host):
 
 class ErrorVision(RuntimeError):
     pass
+
+
+@dataclass
+class SesionVision:
+    alcance: str
+    datos: dict
+    vence: float
+    firma: tuple = ()
+    muestras: int = 0
+    comentarios: int = 0
+    ultima_reaccion: float = float('-inf')
+    espera_respuesta: bool = False
+
+    def puede_muestrear(self, ahora):
+        return (ahora < self.vence and self.muestras < 16 and self.comentarios < 2
+                and not self.espera_respuesta and ahora - self.ultima_reaccion >= 60)
+
+    def observar(self, firma, ahora):
+        if len(firma) != 256:
+            return False
+        anterior, self.firma = self.firma, tuple(firma)
+        if not anterior:
+            return False
+        def distancia(a, b):
+            return sum(abs((a >> canal & 7) - (b >> canal & 7)) for canal in (0, 3, 6))
+        if sum(distancia(a, b) >= 3 for a, b in zip(anterior, firma)) < 26:
+            return False
+        self.ultima_reaccion = ahora
+        self.comentarios += 1
+        self.espera_respuesta = True
+        return True
 
 
 def estrategia(pregunta):
@@ -168,6 +206,13 @@ def excluir_ventana(hwnd):
         return excluir(hwnd, 0x11)
 
 
+def validar_region(region, fuente):
+    if (not fuente or len(region or ()) != 4 or any(type(n) is not int or not 0 <= n <= 20000 for n in region)
+            or not all(region[2:]) or region[0] + region[2] > fuente['ancho']
+            or region[1] + region[3] > fuente['alto']):
+        raise ErrorVision('La región debe quedar dentro del monitor seleccionado.')
+
+
 def capturar(alcance, imagen, cancelacion, *, objetivo=None, fuente=None, region=None,
              ajustes=None, cambio=False, entrada=None):
     if alcance not in ('ventana', 'pantalla', 'region', 'archivo'):
@@ -175,6 +220,8 @@ def capturar(alcance, imagen, cancelacion, *, objetivo=None, fuente=None, region
     ajustes = opciones_validas(ajustes or {})
     opciones = dict(IncluirImagen=bool(imagen and not cambio), Resolucion=ajustes['resolucion'],
                     Idioma=ajustes['idioma'], Excluidas=_excluidas(ajustes))
+    opciones['ResolucionVisual'] = min(960 if objetivo else 1280, ajustes['resolucion']) \
+        if ajustes['perfil'] == 'equilibrado' else ajustes['resolucion']
     opciones['PatronPrivado'] = _SECRETOS.pattern
     if objetivo or (fuente and alcance == 'ventana'):
         hwnd, pid = objetivo or (fuente['id'], fuente['pid'])
@@ -184,10 +231,7 @@ def capturar(alcance, imagen, cancelacion, *, objetivo=None, fuente=None, region
     if fuente and alcance in ('pantalla', 'region'):
         opciones.update(MonitorId=fuente['id'], Dispositivo=fuente['dispositivo'])
     if alcance == 'region':
-        if (not fuente or len(region or ()) != 4 or any(type(n) is not int or not 0 <= n <= 20000 for n in region)
-                or not all(region[2:]) or region[0] + region[2] > fuente['ancho']
-                or region[1] + region[3] > fuente['alto']):
-            raise ErrorVision('La región debe quedar dentro del monitor seleccionado.')
+        validar_region(region, fuente)
         opciones['Region'] = region
     if alcance == 'archivo' and (not entrada or len(entrada) > 16 * 1024**2):
         raise ErrorVision('Adjunta una imagen compatible de hasta 16 MiB.')

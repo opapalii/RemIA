@@ -8,6 +8,7 @@ param(
     [string]$Dispositivo,
     [int[]]$Region = @(),
     [int]$Resolucion = 1280,
+    [int]$ResolucionVisual = 1280,
     [string]$Idioma = 'es',
     [string[]]$Excluidas = @(),
     [string]$PatronPrivado,
@@ -214,15 +215,17 @@ $titulo = [Text.StringBuilder]::new(181)
 $app = if ($target -gt 0 -and !$MonitorId -and $Modo -ne 'archivo') { Get-Process -Id $target -ErrorAction SilentlyContinue }
 if ($MonitorId -or $Modo -eq 'archivo') { [void]$titulo.Clear() }
 
+function Preparar-Ocr {
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 [void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 [void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
 [void][Windows.Media.Ocr.OcrResult, Windows.Media.Ocr, ContentType=WindowsRuntime]
-$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+$script:asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
     $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
 } | Select-Object -First 1
+}
 
 function Esperar($operacion, [type]$tipo) {
     $task = $asTask.MakeGenericMethod($tipo).Invoke($null, @($operacion))
@@ -262,6 +265,7 @@ try {
         return
     }
     $etapa = 'Decodificacion'
+    Preparar-Ocr
     $preferido = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages |
         Where-Object { $_.LanguageTag.Split('-')[0] -eq $Idioma } | Select-Object -First 1
     $engine = if ($preferido) {
@@ -311,10 +315,19 @@ try {
     if ($IncluirImagen) {
         $etapa = 'Imagen opcional'
         $jpeg = [IO.MemoryStream]::new()
+        $visual = $null
         try {
-            $imagen.Save($jpeg,[Drawing.Imaging.ImageFormat]::Jpeg)
+            $factor = [Math]::Min(1.0, $ResolucionVisual / [double][Math]::Max($imagen.Width,$imagen.Height))
+            if ($factor -lt 1) {
+                $dim = [Drawing.Size]::new([Math]::Max(1,[int]($imagen.Width*$factor)),[Math]::Max(1,[int]($imagen.Height*$factor)))
+                $visual = [Drawing.Bitmap]::new($imagen,$dim)
+                $visual.Save($jpeg,[Drawing.Imaging.ImageFormat]::Jpeg)
+            } else {
+                $imagen.Save($jpeg,[Drawing.Imaging.ImageFormat]::Jpeg)
+            }
             $salida.imagen = [Convert]::ToBase64String($jpeg.ToArray())
         } finally {
+            if ($null -ne $visual) { $visual.Dispose() }
             $jpeg.Dispose()
         }
     }

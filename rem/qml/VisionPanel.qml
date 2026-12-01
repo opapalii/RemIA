@@ -163,12 +163,34 @@ Window {
                         Accessible.name: "Pregunta sobre la imagen"
                         maximumLength: 600
                     }
+                    RowLayout {
+                        Button {
+                            text: "Capturar y analizar"
+                            enabled: !!panel.elegida && !rem.enTurno
+                            onClicked: panel.estado = rem.analizarFuenteVision(panel.alcance, fuenteSelector.currentIndex,
+                                        panel.alcance === "region" ? [rx.value, ry.value, rw.value, rh.value] : [],
+                                        panel.consulta) ? "" : "Comprueba los permisos y la fuente."
+                        }
+                        Button {
+                            text: ({ ventana: "Compartir ventana", pantalla: "Compartir pantalla",
+                                     region: "Compartir región" })[panel.alcance]
+                            enabled: !!panel.elegida && !rem.enTurno
+                            onClicked: panel.estado = rem.compartirFuenteVision(panel.alcance, fuenteSelector.currentIndex,
+                                        panel.alcance === "region" ? [rx.value, ry.value, rw.value, rh.value] : [])
+                                        ? "" : "Comprueba los permisos y la fuente."
+                        }
+                    }
                     Button {
-                        text: "Capturar y analizar"
-                        enabled: !!panel.elegida && !rem.enTurno
-                        onClicked: panel.estado = rem.analizarFuenteVision(panel.alcance, fuenteSelector.currentIndex,
-                                    panel.alcance === "region" ? [rx.value, ry.value, rw.value, rh.value] : [],
-                                    panel.consulta) ? "" : "Comprueba los permisos y la fuente."
+                        text: "Consultar fuente compartida"
+                        visible: rem.visionCompartida
+                        enabled: !rem.enTurno
+                        onClicked: rem.analizarCompartidaVision(panel.consulta)
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: rem.visionAviso
+                        visible: text.length > 0
+                        wrapMode: Text.Wrap
                     }
                     RowLayout {
                         Button { text: "Adjuntar imágenes"; onClicked: archivos.open() }
@@ -264,7 +286,7 @@ Window {
                             Accessible.name: "Nombre del modelo visual"
                         }
                     }
-                    CheckBox { id: periodico; text: "Muestrear cambios en sesiones del perfil Avanzado"; enabled: perfil.currentValue === "avanzado" }
+                    CheckBox { id: periodico; text: "Detectar cambios y comentar ocasionalmente"; enabled: perfil.currentValue === "avanzado" }
                     Button {
                         text: "Guardar ajustes"
                         onClicked: {
