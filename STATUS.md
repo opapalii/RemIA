@@ -395,7 +395,7 @@ El historial de `main` incluye el trabajo de memoria en `4550751` y `4946de4`, l
 | Recurso | Estado verificado |
 |---|---|
 | Configuración | `datos/config.json` existe, versión 3, ignorado por Git. Carga sin avisos. |
-| Referencia | `mujer_es_es.wav` está versionado. PCM de 16 bits, estéreo, 48 kHz, 143,81 s. |
+| Referencia | Indica un WAV local en `salida.referencia` si usas Chatterbox. El paquete de RemIA excluye la referencia de voz. |
 | Fragmentos | Diez WAV sin seguimiento en `datos/tts_referencias/`, mono a 48 kHz. Nueve duran 15 s y el último 8,81 s. |
 | Cambio local previo | `rem/trabajador_tts.py` cambia a 0,7 los valores usados cuando faltan exageración o temperatura en la petición. El cliente habitual envía ambos valores desde la configuración, actualmente 0,5 y 0,8. |
 

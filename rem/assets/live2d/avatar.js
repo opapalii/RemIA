@@ -446,4 +446,3 @@ window.capturarMiniaturaRemIA = () => {
     }
     return "";
 };
-
