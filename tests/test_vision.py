@@ -77,6 +77,33 @@ class PruebasVision(unittest.TestCase):
             cerebro.responder_pantalla('¿Qué color?', {'texto': 'evidencia'})
         proveedor.chat.assert_not_called()
 
+    def test_percepcion_hibrida_omite_imagen_para_errores_y_ollama_para_transcribir(self):
+        cerebro, proveedor, _ = self.preparar(['vision'])
+        datos = {'texto': 'Error 503', 'imagen': 'pixeles'}
+        cerebro.responder_pantalla('¿Qué error aparece?', datos)
+        self.assertNotIn('images', proveedor.chat.call_args.args[1][1])
+        proveedor.chat.reset_mock()
+        cerebro.cliente.informacion.reset_mock()
+        recibidos = []
+        resultado = cerebro.responder_pantalla('Extrae el texto', datos, al_texto=recibidos.append)
+        self.assertEqual(recibidos, ['Error 503'])
+        self.assertEqual(resultado['metricas']['llamadas_modelo'], 0)
+        cerebro.cliente.informacion.assert_not_called()
+        proveedor.chat.assert_not_called()
+
+    def test_compara_dos_imagenes_con_modelo_alternativo_sin_retenerlo(self):
+        cerebro, proveedor, _ = self.preparar(['vision'])
+        modelo = cerebro.modelo
+        cerebro.cliente.residentes.return_value = []
+        cerebro.responder_pantalla('Compara las formas', [{'imagen': 'primera'}, {'imagen': 'segunda'}],
+                                   ajustes={'modelo': 'visual:local'})
+        args = proveedor.chat.call_args.args
+        self.assertEqual(args[0], 'visual:local')
+        self.assertEqual(args[1][1]['images'], ['primera', 'segunda'])
+        self.assertEqual(args[5], 0)
+        self.assertEqual(cerebro.modelo, modelo)
+        cerebro.cliente.descargar.assert_called_once_with(modelo)
+
     def test_gaming_vision_usa_ocr_y_ceñida_a_diagnostico(self):
         cerebro, proveedor, registro = self.preparar(['vision'])
         cerebro.en_juego = cerebro.liberar_modelo = True

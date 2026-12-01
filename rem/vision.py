@@ -22,6 +22,11 @@ _SECRETOS = re.compile(
     r'|-----BEGIN [A-Z ]*PRIVATE KEY-----',
     re.IGNORECASE,
 )
+_OCR = re.compile(r'\b(?:ocr|texto|transcribe|transcribir|extrae|traduce|c[oó]digo|error|estad[ií]sticas|'
+                  r'inventario|men[uú]|mensaje|aviso|documento|dice|lee|leer)\b', re.IGNORECASE)
+_VISUAL = re.compile(r'\b(?:aspecto|color(?:es)?|visualmente|forma|construcci[oó]n|diagrama|'
+                     r'compara|aspectos|estilo|distribuci[oó]n|imagen sin texto)\b', re.IGNORECASE)
+_TRANSCRIPCION = re.compile(r'^\s*[¿¡]?(?:ocr\b|(?:extrae|transcribe|copia)\s+(?:el\s+)?texto\b)', re.I)
 
 
 def solicitud(texto):
@@ -43,6 +48,34 @@ def host_local(host):
 
 class ErrorVision(RuntimeError):
     pass
+
+
+def estrategia(pregunta):
+    if _TRANSCRIPCION.search(pregunta):
+        return 'transcribir'
+    return 'ocr' if _OCR.search(pregunta) and not _VISUAL.search(pregunta) else 'visual'
+
+
+class OllamaVision:
+    """Selecciona un modelo instalado. La generación usa el adaptador Ollama existente."""
+
+    def __init__(self, cliente, conversacional):
+        self.cliente = cliente
+        self.conversacional = conversacional
+
+    def modelo_local(self, modelo):
+        info = self.cliente.informacion(modelo)
+        if (info.get('remote_host') or info.get('remote_model') or modelo.lower().endswith(('-cloud', ':cloud'))
+                or info.get('details', {}).get('format') != 'gguf'):
+            raise ErrorVision('La captura requiere un modelo GGUF instalado en este equipo.')
+        return 'vision' in (info.get('capabilities') or ())
+
+    def elegir(self, alternativo, imagen):
+        modelo = alternativo if imagen and alternativo else self.conversacional
+        visual = self.modelo_local(modelo)
+        if modelo != self.conversacional and not visual:
+            raise ErrorVision('El modelo visual seleccionado no admite imágenes.')
+        return modelo, visual and imagen
 
 
 def proteger(resultado):

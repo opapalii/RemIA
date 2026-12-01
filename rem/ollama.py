@@ -5,6 +5,7 @@
 - Los errores se convierten en mensajes que se entienden.
 """
 import http.client
+import ipaddress
 import json
 import queue
 import socket
@@ -85,11 +86,22 @@ def _mensaje_http(e):
         return str(e)
 
 
+class _SinRedireccion(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Cliente:
     def __init__(self, host="http://127.0.0.1:11434", timeout_s=180):
         self.host = host.rstrip("/")
         self.timeout_s = timeout_s
         self._sin_think = set()  # modelos que rechazan el parámetro 'think'
+        try:
+            local = ipaddress.ip_address(urlsplit(self.host).hostname).is_loopback
+        except ValueError:
+            local = False
+        self._abrir = (urllib.request.build_opener(urllib.request.ProxyHandler({}), _SinRedireccion()).open
+                       if local else urllib.request.urlopen)
 
     # ------------------------------------------------------------ utilidades
     def _peticion(self, ruta, datos=None):
@@ -100,7 +112,7 @@ class Cliente:
 
     def _json(self, ruta, datos=None, espera=10):
         try:
-            with urllib.request.urlopen(self._peticion(ruta, datos), timeout=espera) as r:
+            with self._abrir(self._peticion(ruta, datos), timeout=espera) as r:
                 return json.loads(r.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as e:
             raise OllamaError(_mensaje_http(e)) from None
