@@ -79,13 +79,14 @@ class Voz:
         l += [f"  nota: {n}" for n in self.notas] + self.ayuda_instalacion()
         return l
 
-    def escuchar(self, cancelacion=None, al_estado=None):
-        if self.bloqueada or (self.bloqueo_externo and self.bloqueo_externo()):
+    def escuchar(self, cancelacion=None, al_estado=None, filtro=None):
+        if self.bloqueada or (filtro is None and self.bloqueo_externo and self.bloqueo_externo()):
             raise ErrorVoz("Estoy hablando; espera un momento.")
         if not self.lista:
             raise ErrorVoz("La voz no está lista. Escribe /voz para ver qué falta.")
         t0 = time.perf_counter()
-        rec = self.grabadora.grabar(self.cfg["voz"], cancelacion, al_estado)
+        opciones = {"filtro": filtro} if filtro is not None else {}
+        rec = self.grabadora.grabar(self.cfg["voz"], cancelacion, al_estado, **opciones)
         t1 = time.perf_counter()
         if rec.motivo == "cancelado" or rec.motivo == "sin_voz" or not rec.pcm:
             return Escucha("", rec.motivo if rec.motivo != "fin" else "sin_voz", t1 - t0)

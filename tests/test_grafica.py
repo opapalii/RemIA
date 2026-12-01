@@ -309,6 +309,23 @@ class PruebasGrafica(unittest.TestCase):
         self.assertFalse(self.ventana.enTurno)
         self.assertIn('desconectado', self.ventana.estado)
 
+    def test_una_intervencion_cancela_el_turno_y_espera_su_cierre(self):
+        v = self.ventana
+        v.ocupada = True
+        turno = v.cancelacion = self.grafica.Cancelacion()
+        captura = v._micro = self.grafica.Cancelacion()
+        v.hablante.esperando.return_value = True
+        v._evento_micro(captura, 'hablando', None)
+        self.assertTrue(turno.cancelada)
+        v.hablante.silenciar.assert_called_once()
+        v.agregar_texto((turno, 'fragmento obsoleto'))
+        with mock.patch.object(v, 'iniciar_turno') as iniciar:
+            v.recibir_voz('otra pregunta')
+            iniciar.assert_not_called()
+            v.terminar()
+            iniciar.assert_called_once_with('otra pregunta')
+        self.assertNotIn('fragmento obsoleto', str(v.chat.filas))
+
     def test_avatar_guarda_y_permite_desactivarlo(self):
         plan = {'modelo': {'url': 'file:///Rem.model3.json'}, 'scripts': []}
         with mock.patch.object(self.grafica, 'preparar', return_value=plan.copy()), \

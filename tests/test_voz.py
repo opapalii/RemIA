@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import os
+import random
 import struct
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from rem.voz import ErrorVoz
 from rem.voz.audio import (BLOQUE_BYTES, Detector, Grabacion, GrabadoraProceso, GrabadoraSD,
                            _bucle, a_16k_mono, elegir_grabadora, escribir_wav, rms)
 from rem.voz.servicio import Escucha, Voz
+from rem.voz.eco import Eco
 from rem.voz.whisper import ReconocedorWhisper, limpiar_transcripcion
 from rem.voz.faster import ReconocedorFaster
 
@@ -107,6 +109,23 @@ class PruebasDetector(unittest.TestCase):
 
         rec = _bucle(leer, CFG, cancelacion, estados.append)
         self.assertEqual((rec.motivo, rec.pcm, estados), ("cancelado", b"", []))
+
+    def test_eco_retrasado_y_ruido_no_abren_un_turno(self):
+        rng = random.Random(72)
+        referencia = [rng.randrange(-1000, 1000) for _ in range(600)]
+        eco = Eco()
+        eco.iniciar([x * 16 for x in referencia], 1)
+
+        def pcm(muestras):
+            return struct.pack("<1600h", *(x for x in muestras for _ in range(16)))
+
+        repetido = pcm([x // 2 for x in referencia[50:150]])
+        voz_nueva = pcm([rng.randrange(-3000, 3000) for _ in range(100)])
+        self.assertTrue(eco.coincide(repetido, rms(repetido), 1.31))
+        self.assertFalse(eco.coincide(voz_nueva, rms(voz_nueva), 1.31))
+        eco.terminar(1.16)
+        self.assertTrue(eco.coincide(repetido, rms(repetido), 1.31))
+        self.assertFalse(eco.coincide(repetido, rms(repetido), 1.6))
 
 
 def script_audio(pre, habla, post):

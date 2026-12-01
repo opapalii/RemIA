@@ -17,6 +17,7 @@ import wave
 from pathlib import Path
 
 from .estilo import limpiar_para_voz, trocear_para_voz
+from .voz.eco import Eco
 
 TRABAJADOR = Path(__file__).with_name("trabajador_tts.py")
 TRABAJADOR_KOKORO = Path(__file__).with_name("trabajador_kokoro.py")
@@ -260,15 +261,20 @@ class Reproductor:
     def nombre(self):
         return os.path.basename(self.comando[0]) if self.comando else "ninguno"
 
-    def reproducir(self, ruta):
+    def reproducir(self, ruta, *, cancelacion=None, al_inicio=None):
         """True si ha sonado entera; False si se paró o falló."""
         if self.comando == ["winsound"]:
             try:
                 import winsound
                 with wave.open(str(ruta), "rb") as audio:
                     duracion = audio.getnframes() / max(audio.getframerate(), 1)
-                self._win_stop.clear()
-                winsound.PlaySound(str(ruta), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                with self._lock:
+                    if cancelacion and cancelacion.is_set():
+                        return False
+                    self._win_stop.clear()
+                    winsound.PlaySound(str(ruta), winsound.SND_FILENAME | winsound.SND_ASYNC)
+                if al_inicio:
+                    al_inicio()
                 parado = self._win_stop.wait(duracion)
                 winsound.PlaySound(None, winsound.SND_PURGE)
                 return not parado
@@ -277,27 +283,35 @@ class Reproductor:
             except (ImportError, RuntimeError):
                 return False
         with self._lock:
+            if cancelacion and cancelacion.is_set():
+                return False
             try:
                 self.proc = subprocess.Popen([*self.comando, str(ruta)], stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL)
             except OSError:
                 return False
             proc = self.proc
+        if al_inicio:
+            al_inicio()
         return proc.wait() == 0
 
     def parar(self):
         if self.comando == ["winsound"]:
-            self._win_stop.set()
-            try:
-                import winsound
-                winsound.PlaySound(None, winsound.SND_PURGE)
-            except (ImportError, RuntimeError):
-                pass
+            with self._lock:
+                self._win_stop.set()
+                try:
+                    import winsound
+                    winsound.PlaySound(None, winsound.SND_PURGE)
+                except (ImportError, RuntimeError):
+                    pass
             return
         with self._lock:
             p = self.proc
-        if p is not None and p.poll() is None:
-            p.terminate()
+            if p is not None and p.poll() is None:
+                try:
+                    p.terminate()
+                except ProcessLookupError:
+                    pass
 
 
 AYUDA_INSTALACION = (
@@ -318,6 +332,9 @@ class Hablante:
         self.activa, self._cargando, self.error = False, False, ""
         self.reproducidas, self.ultima, self.oyentes = 0, {}, []
         self._epoca, self._pend = 0, 0
+        self._stop_audio = threading.Event()
+        self.eco = Eco()
+        self.escucha = False
         self._texto_q, self._audio_q = queue.Queue(), queue.Queue(maxsize=2)
         self._lock = threading.RLock()
         self._ciclo = threading.Lock()
@@ -340,6 +357,10 @@ class Hablante:
     def esperando(self):
         """True mientras Rem tiene algo que decir o está sonando (la voz de entrada no escucha entonces)."""
         return self.activa and self._pend > 0
+
+    @property
+    def epoca(self):
+        return self._epoca
 
     def avisar(self, evento):
         for f in list(self.oyentes):
@@ -452,12 +473,12 @@ class Hablante:
             self.motor.cerrar()
 
     # ---- hablar
-    def decir(self, texto, pauta=None, turno=None):
+    def decir(self, texto, pauta=None, turno=None, *, cancelacion=None):
         """Encola lo que se pronunciará (sin acciones, emojis ni rutas). No bloquea. True si se encoló algo."""
         frases = trocear_para_voz(limpiar_para_voz(texto, self.cfg.get("pronunciar_interjecciones", False)),
                                   int(self.cfg.get("max_caracteres", 220)))
         with self._lock:
-            if self.estado not in ("lista", "hablando", "cargando"):
+            if (cancelacion and cancelacion.cancelada) or self.estado not in ("lista", "hablando", "cargando"):
                 return False
             for f in frases:
                 self._pend += 1
@@ -467,6 +488,8 @@ class Hablante:
     def silenciar(self):
         with self._lock:
             self._epoca += 1
+            self._stop_audio.set()
+            self._stop_audio = threading.Event()
             self._pend = 0
             self._suspension_pendiente = False
             for q in (self._texto_q, self._audio_q):
@@ -480,8 +503,9 @@ class Hablante:
                             self._borrar(item[2])
                     elif item and item[1] is None and item[2] is None:
                         self._cargando = False
-        self.rep.parar()
-        self.avisar({"tipo": "silencio"})
+            self.rep.parar()
+            self.eco.terminar(time.monotonic())
+        self.avisar({"tipo": "silencio", "epoca": self._epoca})
 
     def esperar_fin(self, timeout=30):
         fin = time.monotonic() + timeout
@@ -550,24 +574,42 @@ class Hablante:
             if item is None:
                 break
             epoca, texto, ruta, dur, gen_s, pauta, turno = item
-            if epoca != self._epoca:
-                self._borrar(ruta)
-                continue
+            with self._lock:
+                if epoca != self._epoca:
+                    self._borrar(ruta)
+                    continue
+                detener = self._stop_audio
             env, paso = envolvente_rms(ruta)
-            if epoca != self._epoca:
+            senal = Eco.preparar(ruta) if self.escucha else []
+            if detener.is_set():
                 self._borrar(ruta)
                 continue
-            self.avisar({"tipo": "inicio", "texto": texto, "envolvente": env, "paso_s": paso, "duracion_s": dur,
-                         "t0": time.monotonic(), "pauta": pauta, "turno": turno})
-            ok = self.rep.reproducir(ruta)
+
+            def inicio():
+                with self._lock:
+                    if detener.is_set():
+                        return
+                    ahora = time.monotonic()
+                    if senal:
+                        self.eco.iniciar(senal, ahora)
+                self.avisar({"tipo": "inicio", "texto": texto, "envolvente": env, "paso_s": paso,
+                             "duracion_s": dur, "t0": ahora, "pauta": pauta, "turno": turno, "epoca": epoca})
+
+            if isinstance(self.rep, Reproductor):
+                ok = self.rep.reproducir(ruta, cancelacion=detener, al_inicio=inicio)
+            else:
+                inicio()
+                ok = not detener.is_set() and self.rep.reproducir(ruta)
             self._borrar(ruta)
             with self._lock:
                 if epoca != self._epoca:
                     continue
+                if senal:
+                    self.eco.terminar(time.monotonic())
                 self._pend = max(0, self._pend - 1)
                 if ok:
                     self.reproducidas += 1
                     self.ultima = {"generar_s": gen_s, "duracion_s": dur}
                 termino = self._pend == 0
             if termino:
-                self.avisar({"tipo": "fin", "turno": turno})
+                self.avisar({"tipo": "fin", "turno": turno, "epoca": epoca})

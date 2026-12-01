@@ -20,6 +20,12 @@ Con `voz.fin_adaptativo` activo, el dictado breve termina tras un 60 % de `voz.s
 
 Faster-whisper recibe PCM por su canal en memoria. El proveedor opcional whisper.cpp conserva su archivo temporal eliminado al finalizar. La animación, los modelos y las dependencias se conservan.
 
+## Fase 2
+
+En el centro y la mascota, la escucha autorizada puede coexistir con la generación y la reproducción. El VAD exige dos bloques consecutivos por encima del ruido de fondo. Durante la reproducción, se compara el PCM entrante con una referencia temporal de la voz de RemIA. Las coincidencias se eliminan antes del VAD y de la transcripción. La comparación cubre un retardo de hasta 400 ms y es sensible a la acústica de la sala y del dispositivo.
+
+Al detectar voz, QML cancela el turno de Ollama si sigue activo, invalida la cola del TTS y para el reproductor. El reproductor comprueba la cancelación en el mismo bloqueo que su arranque. La síntesis del fragmento en curso puede terminar en el trabajador residente. Si pertenece a una época anterior, el WAV se elimina. El siguiente turno espera el cierre del previo y un texto transcrito. Las confirmaciones de escritorio suspenden la captura y conservan la decisión explícita de la interfaz.
+
 ## Mediciones
 
 Se reutilizó el banco de latencia de escritorio con «Hola» y «Cuéntame un chiste», semillas 41, 73 y 123, conversación nueva por turno y la misma copia de configuración. Ollama sirvió el 4B en localhost y Kokoro sintetizó en CPU. Ambos estaban residentes y cada versión ejecutó seis turnos. El banco simuló la duración de la reproducción. El reloj comienza al enviar el texto a `Cerebro`, después de la captura y la transcripción.

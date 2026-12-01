@@ -127,7 +127,7 @@ class Detector:
         return self.estado
 
 
-def _bucle(leer_bloque, cfg, cancelacion, al_estado):
+def _bucle(leer_bloque, cfg, cancelacion, al_estado, filtro=None):
     det = Detector(umbral=cfg.get("umbral", 0), silencio_s=cfg.get("silencio_s", 1.0),
                    espera_voz_s=cfg.get("espera_voz_s", 8.0), max_s=cfg.get("max_s", 20.0),
                    fin_adaptativo=cfg.get("fin_adaptativo", False))
@@ -147,6 +147,8 @@ def _bucle(leer_bloque, cfg, cancelacion, al_estado):
             continue
         ultimo_dato = time.monotonic()
         nivel = rms(bloque)
+        if filtro and filtro(bloque, nivel):
+            bloque, nivel = bytes(len(bloque)), 0
         estado = det.alimentar(nivel)
         if atenuar and nivel < det.umbral * 0.7:
             muestras = array.array("h", (x // 4 for x in _muestras(bloque)))
@@ -219,7 +221,7 @@ class GrabadoraSD:
                 ultimo = e
         raise ErrorVoz(f"No he podido abrir el micrófono: {ultimo}")
 
-    def grabar(self, cfg, cancelacion=None, al_estado=None):
+    def grabar(self, cfg, cancelacion=None, al_estado=None, filtro=None):
         dispositivo = _dispositivo_sd(self.sd, cfg.get("microfono", self.dispositivo))
         cola = queue.Queue()
         stream, tasa, canales = self._abrir(cola, dispositivo)
@@ -228,10 +230,10 @@ class GrabadoraSD:
 
             def leer():
                 try:
-                    return a_16k_mono(cola.get(timeout=0.5), tasa, canales)
+                    return a_16k_mono(cola.get(timeout=BLOQUE_S), tasa, canales)
                 except queue.Empty:
                     return None
-            return _bucle(leer, cfg, cancelacion, al_estado)
+            return _bucle(leer, cfg, cancelacion, al_estado, filtro)
         except ErrorVoz:
             raise
         except Exception as e:  # noqa: BLE001
@@ -262,7 +264,7 @@ class GrabadoraProceso:
             return []
         return self.listar_cmd[1](r.stdout)
 
-    def grabar(self, cfg, cancelacion=None, al_estado=None):
+    def grabar(self, cfg, cancelacion=None, al_estado=None, filtro=None):
         dispositivo = str(cfg.get("microfono", "") or "").strip()
         cmd = self.comando_base + (self.opcion_dispositivo(dispositivo) if dispositivo else [])
         try:
@@ -283,7 +285,7 @@ class GrabadoraProceso:
 
         def leer():
             try:
-                b = cola.get(timeout=0.5)
+                b = cola.get(timeout=BLOQUE_S)
             except queue.Empty:
                 return None
             if b is None:
@@ -295,7 +297,7 @@ class GrabadoraProceso:
                 raise ErrorVoz(f"{self.nombre} dejó de enviar audio. {err}".strip())
             return b
         try:
-            return _bucle(leer, cfg, cancelacion, al_estado)
+            return _bucle(leer, cfg, cancelacion, al_estado, filtro)
         finally:
             p.terminate()
             try:

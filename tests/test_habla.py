@@ -177,6 +177,15 @@ class PruebasMotor(Base):
 
 
 class PruebasReproductor(Base):
+    def test_audio_invalidado_antes_del_arranque_no_abre_el_reproductor(self):
+        r = Reproductor([sys.executable, JUGADOR])
+        token = threading.Event()
+        token.set()
+        inicio = mock.Mock()
+        self.assertFalse(r.reproducir("viejo.wav", cancelacion=token, al_inicio=inicio))
+        self.assertIsNone(r.proc)
+        inicio.assert_not_called()
+
     def test_reproduce_y_se_para(self):
         r = Reproductor([sys.executable, JUGADOR])
         self.assertTrue(r.reproducir("a.wav"))

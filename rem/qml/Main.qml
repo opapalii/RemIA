@@ -529,7 +529,7 @@ ApplicationWindow {
                             resaltado: "#f8d6ed"
                             tintaIcono: marcado ? "#893d70" : "#386782"
                             marcado: rem.fase === "escuchando"
-                            enabled: rem.fase === "escuchando" || (!rem.enTurno && !rem.hablando && rem.fase !== "pensando")
+                            enabled: !rem.confirmacion.length && rem.fase !== "cancelando"
                             onClicked: rem.escuchar()
                         }
                         CommandButton {
