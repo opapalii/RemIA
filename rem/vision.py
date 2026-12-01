@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 from urllib.parse import urlsplit
 
 
@@ -15,6 +14,13 @@ _SOLICITUD = re.compile(
     r'^\s*[¿¡]?/?(?:ver|lee|leer|mira)\s+(?:(?:la|mi)\s+)?'
     r'(pantalla|ventana)(?:\s+activa)?\b(?:\s*(?:[:;,]\s*|\by\s+|\.\s+)(.*)|[.?!¿¡\s]*)$',
     re.IGNORECASE | re.DOTALL,
+)
+_SECRETOS = re.compile(
+    r'\b(?:contrase(?:ñ|n)a|password|passphrase|credencial(?:es)?|api[ _-]?key|token de acceso|'
+    r'access[ _-]?token|client[ _-]?secret|secret[ _-]?key|recovery codes?|c[oó]digo de verificaci[oó]n)\b'
+    r'|\b(?:sk-[\w-]{12,}|gh[pousr]_[\w]{12,}|AKIA[A-Z0-9]{16})\b'
+    r'|-----BEGIN [A-Z ]*PRIVATE KEY-----',
+    re.IGNORECASE,
 )
 
 
@@ -39,48 +45,104 @@ class ErrorVision(RuntimeError):
     pass
 
 
-def capturar(alcance, imagen, cancelacion, *, objetivo=None):
+def proteger(resultado):
+    campos = ('texto', 'titulo', 'aplicacion')
+    if any(_SECRETOS.search(str(resultado.get(k) or '')) for k in campos):
+        raise ErrorVision('La imagen o sus metadatos contienen posibles credenciales. Ocúltalas y vuelve a intentarlo.')
+    return resultado
+
+
+def _trabajador(alcance, cancelacion, *, entrada=None, **opciones):
     if sys.platform != 'win32':
         raise ErrorVision('La captura y el OCR de esta fase necesitan Windows.')
-    if alcance not in ('ventana', 'pantalla'):
-        raise ValueError('Alcance de captura inválido.')
     if cancelacion.cancelada:
         return None
-    if objetivo is not None:
-        hwnd, pid = objetivo
-        if alcance != 'ventana' or type(hwnd) is not int or type(pid) is not int or hwnd <= 0 or pid <= 0:
-            raise ValueError('Destino Gaming inválido.')
     powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    programa = Path(__file__).with_name('ocr_windows.ps1').read_text(encoding='utf-8-sig')
-    incluir = ' -IncluirImagen' if imagen else ''
-    comando = f"& {{\n{programa}\n}} -Modo {alcance} -RemPid {os.getpid()}{incluir}"
-    if objetivo:
-        comando += f' -Objetivo {hwnd} -ObjetivoPid {pid}'
-    # EncodedCommand conserva las comillas del código fijo del paquete en Windows.
+    programa = str(Path(__file__).with_name('ocr_windows.ps1')).replace("'", "''")
+    datos = base64.b64encode(json.dumps(dict(Modo=alcance, RemPid=os.getpid(), **opciones)).encode()).decode()
+    comando = (
+        f"$json = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{datos}')) | ConvertFrom-Json\n"
+        "$opciones = @{}\n"
+        "foreach ($item in $json.PSObject.Properties) { $opciones[$item.Name] = $item.Value }\n"
+        f"& ([ScriptBlock]::Create([IO.File]::ReadAllText('{programa}'))) @opciones"
+    )
     cmd = [str(powershell), '-NoProfile', '-NonInteractive', '-EncodedCommand',
            base64.b64encode(comando.encode('utf-16-le')).decode('ascii')]
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          stdin=subprocess.PIPE if entrada is not None else subprocess.DEVNULL,
                           creationflags=subprocess.CREATE_NO_WINDOW) as proceso:
-        fin = time.monotonic() + 16
-        while True:
-            if cancelacion.cancelada or time.monotonic() >= fin:
-                proceso.kill()
-                proceso.communicate()
-                if cancelacion.cancelada:
-                    return None
-                raise ErrorVision('La captura o el OCR excedió el tiempo de espera.')
+        matar = proceso.kill
+        cancelacion.registrar(matar)
+        try:
             try:
-                salida, error = proceso.communicate(timeout=.15)
-                break
+                salida, error = proceso.communicate(input=entrada, timeout=16)
             except subprocess.TimeoutExpired:
-                pass
+                matar()
+                proceso.communicate()
+                raise ErrorVision('La captura o el OCR excedió el tiempo de espera.')
+        finally:
+            cancelacion.quitar(matar)
+    if cancelacion.cancelada:
+        return None
     if proceso.returncode:
         # PowerShell incluye rutas y trazas después del mensaje del trabajador.
         mensaje = error.decode('utf-8', errors='replace').splitlines()
         raise ErrorVision((mensaje[0].strip() if mensaje else 'Windows no pudo leer la captura.')[:220])
     try:
         resultado = json.loads(salida)
-        return {k: resultado.get(k, '') for k in ('texto', 'aplicacion', 'titulo', 'imagen',
-                                                 'ms', 'ancho', 'alto', 'cpu_ms', 'pico_mib', 'idioma')}
-    except (ValueError, AttributeError):
-        raise ErrorVision('El OCR devolvió una respuesta inválida.') from None
+        if isinstance(resultado, dict):
+            return resultado
+    except ValueError:
+        pass
+    raise ErrorVision('El OCR devolvió una respuesta inválida.')
+
+
+def opciones_validas(datos):
+    perfil = datos.get('perfil')
+    return dict(
+        perfil=perfil if perfil in ('ligero', 'equilibrado', 'avanzado') else 'equilibrado',
+        resolucion=int(max(480, min(1920, datos.get('resolucion', 1280)))),
+        intervalo=int(max(8, min(120, datos.get('intervalo', 15)))),
+        idioma='en' if datos.get('idioma') == 'en' else 'es',
+        excluidas=str(datos.get('excluidas', ''))[:1000],
+        modelo=str(datos.get('modelo', ''))[:120].strip(),
+        juego=datos.get('juego') is True,
+        periodico=datos.get('periodico') is True,
+    )
+
+
+def _excluidas(ajustes):
+    return [nombre.strip() for nombre in ajustes['excluidas'].split(',') if nombre.strip()]
+
+
+def fuentes(cancelacion, ajustes):
+    return _trabajador('fuentes', cancelacion, Excluidas=_excluidas(opciones_validas(ajustes)))
+
+
+def capturar(alcance, imagen, cancelacion, *, objetivo=None, fuente=None, region=None,
+             ajustes=None, cambio=False, entrada=None):
+    if alcance not in ('ventana', 'pantalla', 'region', 'archivo'):
+        raise ValueError('Alcance de captura inválido.')
+    ajustes = opciones_validas(ajustes or {})
+    opciones = dict(IncluirImagen=bool(imagen and not cambio), Resolucion=ajustes['resolucion'],
+                    Idioma=ajustes['idioma'], Excluidas=_excluidas(ajustes))
+    opciones['PatronPrivado'] = _SECRETOS.pattern
+    if objetivo or (fuente and alcance == 'ventana'):
+        hwnd, pid = objetivo or (fuente['id'], fuente['pid'])
+        if alcance != 'ventana' or type(hwnd) is not int or type(pid) is not int or hwnd <= 0 or pid <= 0:
+            raise ValueError('Destino de captura inválido.')
+        opciones.update(Objetivo=hwnd, ObjetivoPid=pid, Juego=bool(objetivo))
+    if fuente and alcance in ('pantalla', 'region'):
+        opciones.update(MonitorId=fuente['id'], Dispositivo=fuente['dispositivo'])
+    if alcance == 'region':
+        if (not fuente or len(region or ()) != 4 or any(type(n) is not int or not 0 <= n <= 20000 for n in region)
+                or not all(region[2:]) or region[0] + region[2] > fuente['ancho']
+                or region[1] + region[3] > fuente['alto']):
+            raise ErrorVision('La región debe quedar dentro del monitor seleccionado.')
+        opciones['Region'] = region
+    if alcance == 'archivo' and (not entrada or len(entrada) > 16 * 1024**2):
+        raise ErrorVision('Adjunta una imagen compatible de hasta 16 MiB.')
+    resultado = _trabajador('cambio' if cambio else alcance, cancelacion, entrada=entrada, **opciones)
+    if resultado and not cambio:
+        proteger(resultado)
+    return resultado

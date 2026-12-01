@@ -5,9 +5,27 @@ from unittest import mock
 from rem import config, vision
 from rem.arquitectura import LLMCompletionMetrics, LLMFinishedEvent, LLMTextEvent, LLMToolCallsEvent
 from rem.cerebro import Cerebro
+from rem.ollama import Cancelacion
 
 
 class PruebasVision(unittest.TestCase):
+    def test_region_fuera_de_la_fuente_se_rechaza_antes_de_capturar(self):
+        pantalla = dict(id=99, dispositivo='monitor', ancho=800, alto=600)
+        with mock.patch.object(vision, '_trabajador') as trabajador:
+            with self.assertRaises(vision.ErrorVision):
+                vision.capturar('region', False, Cancelacion(), fuente=pantalla, region=[700, 0, 120, 80])
+            trabajador.assert_not_called()
+            vision.capturar('region', False, Cancelacion(), fuente=pantalla, region=[700, 0, 100, 80],
+                            ajustes={'excluidas': 'KeePass.exe, 1Password'})
+            self.assertEqual(trabajador.call_args.kwargs['MonitorId'], 99)
+            self.assertEqual(trabajador.call_args.kwargs['Excluidas'], ['KeePass.exe', '1Password'])
+
+    def test_posibles_credenciales_bloquean_el_texto_y_la_imagen(self):
+        with mock.patch.object(vision, '_trabajador', return_value={'texto': 'Password: prueba',
+                                                                    'imagen': 'pixeles'}):
+            with self.assertRaisesRegex(vision.ErrorVision, 'credenciales'):
+                vision.capturar('ventana', True, Cancelacion())
+
     def test_solicitud_explicita_por_texto_y_voz(self):
         self.assertEqual(vision.solicitud('ver ventana: ¿qué error aparece?'), ('ventana', 'qué error aparece'))
         self.assertEqual(vision.solicitud('Lee la pantalla y dime el código.'), ('pantalla', 'dime el código'))
