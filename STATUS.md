@@ -1,4 +1,16 @@
-# Estado de RemIA · 30 de noviembre de 2026
+# Estado de RemIA · 1 de diciembre de 2026
+
+## Asistente de escritorio
+
+**Ajustes → Acciones** reúne los permisos, los alias, las aplicaciones autorizadas, la agenda y las rutinas. El registro ejecuta acciones de Windows a partir de órdenes directas y devuelve el resultado de cada paso. Ollama solo puede solicitar consultas ofrecidas. Los recordatorios, temporizadores y tareas explícitas se guardan en SQLite. El modo no molestar conserva los avisos en el chat y silencia sus interrupciones.
+
+En Windows se comprobó la apertura de Calculadora, la detección de una ventana de prueba en primer plano, su minimización, restauración y cierre normal. El volumen se cambió un punto y se restauró al valor original. Se leyó el estado real de una sesión multimedia. Con SQLite temporal se verificaron el temporizador, la recuperación, la creación y finalización de tareas, la ejecución de una rutina y la denegación de una acción dentro de una cadena. En QML se comprobó la edición de rutinas, la confirmación y un aviso de la agenda. Durante una consulta de tres segundos, Live2D presentó **30,12 FPS** con un solo visor activo.
+
+La regresión final ejecutó 517 pruebas en 116,3 s con Python 3.15.2 y WebEngine. **506 aprobaron y 11 se omitieron**. El entorno de pruebas sin pantalla emitió el aviso de contexto compartido de WebEngine. La comprobación de la ventana real cargó Live2D y conservó su ritmo.
+
+En dos pasadas con Ollama y Kokoro residentes, las medianas fueron **1,01–1,16 s al primer fragmento**, **1,66–1,71 s al primer audio** y **4,93–5,07 s al texto completo**. El punto de restauración dio 0,98 s, 1,74 s y 5,36 s en las mismas frases y semillas. La mediana histórica de 12,27 s al primer fragmento quedó fuera del rango observado. Quedan pendientes la escucha por altavoz, la prueba de manos libres con micrófono y el cambio de pista en un reproductor controlado.
+
+[Arquitectura, órdenes y restauración](DESKTOP_ASSISTANT.md)
 
 ## Character Life 2.0
 
