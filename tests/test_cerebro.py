@@ -335,7 +335,7 @@ class PruebasRecuperacionMemoria(Base):
         memoria = MemoriaFalla()
         self.cerebro.memoria = memoria
         eventos = []
-        resultado = self.cerebro.responder("Hola", al_evento=eventos.append)
+        resultado = self.cerebro.responder("¿Qué bebida prefiero?", al_evento=eventos.append)
         self.assertEqual(resultado["texto"], "Respuesta normal.")
         self.assertEqual(memoria.llamadas, 1)
         self.assertTrue(any(e["tipo"] == "aviso" and "base bloqueada" in e["texto"] for e in eventos))
@@ -965,19 +965,33 @@ class PruebasRespuestaDirecta(Base):
         self.assertEqual(c.responder("hora")["texto"], "Pues son las 21:34.")
         self.assertEqual(len(self.srv.peticiones), 2)
 
-    def test_el_prompt_define_personalidad_y_limites_sin_ejemplos(self):
-        for frase in ("compañera virtual femenina", "Habla de ti misma en femenino", "felino",
-                      "español de España", "latinoamericanos", "voseo", "diminutivos excesivos", "apelativos íntimos",
-                      "tema serio", "no cambies de tema ni propongas juegos", "No inventes recuerdos",
-                      "sin su resultado", "DATOS REALES"):
+    def test_el_prompt_define_voz_y_limites(self):
+        for frase in ("asistente ficticia", "habla de ti en femenino", "español coloquial de España",
+                      "Tutea", "temas serios", "Si falta contexto", "Respeta los nombres",
+                      "resultados de herramientas"):
             self.assertIn(frase, SISTEMA)
-        self.assertNotIn("EJEMPLOS", SISTEMA)
-        self.assertNotIn("Me aburro", SISTEMA)
 
 
 class PruebasPersonalidad(Base):
     def sistema(self, i=0):
         return self.srv.peticiones[i]["messages"][0]["content"]
+
+    def test_solo_recorta_el_saludo_inicial_fuera_de_contexto(self):
+        texto = "¡Hola! ¿Qué tal? Puedes empezar por el boceto."
+        c = self.preparar([{"texto": texto}, {"texto": texto}, {"texto": "¡Hola!"},
+                           {"texto": "¡Hola! `variable` va en minúsculas."},
+                           {"texto": "Hola, mundo."}])
+        c.modo_herramientas = "nunca"
+        emitidas = []
+        r = c.responder("¿Por dónde empiezo?", al_texto=emitidas.append, markdown=True)
+        self.assertEqual(r["texto"], "Puedes empezar por el boceto.")
+        self.assertEqual("".join(emitidas).rstrip(), r["texto"])
+        self.assertEqual(c.historial[-1]["content"], r["texto"])
+        self.assertEqual(c.responder("Buenas, ¿por dónde empiezo?", markdown=True)["texto"], texto)
+        self.assertEqual(c.responder("Di hola", markdown=True)["texto"], "¡Hola!")
+        self.assertEqual(c.responder("¿Cómo escribo el identificador?", markdown=True)["texto"],
+                         "`variable` va en minúsculas.")
+        self.assertEqual(c.responder("Di hola, mundo.", markdown=True)["texto"], "Hola, mundo.")
 
     def test_el_prompt_lleva_identidad_tono_y_nombre(self):
         c = self.preparar([{"texto": "Hola."}], con_perfil=True)
@@ -985,14 +999,43 @@ class PruebasPersonalidad(Base):
         c.prob_nombre, c.gob.sin_nombre = 1.0, 9
         c.responder("hola")
         s = self.sistema()
-        for frase in ("IDENTIDAD", "TONO AHORA", "Puedes llamarlo «Jan» una sola vez"):
+        for frase in ("Eres Rem", "humor felino ocasional", "Puedes llamarlo «Jan» una sola vez"):
             self.assertIn(frase, s)
+        self.assertNotIn("Ejemplo breve", s)
 
     def test_sin_nombre_ni_datos_el_prompt_queda_limpio(self):
         c = self.preparar([{"texto": "Hola."}])
         c.responder("hola")
         self.assertNotIn("llamarlo", self.sistema())
         self.assertNotIn("DATOS REALES (", self.sistema())
+
+    def test_un_saludo_no_recupera_notas_ni_arrastra_una_propuesta(self):
+        c = self.preparar([{"texto": "¡Hola!"}, {"texto": "Vamos a ello."}])
+        with SQLiteMemoryService(":memory:") as memoria:
+            c.memoria = memoria
+            c.cfg["memoria"]["activada"] = True
+            memoria.recordar("nota", "Hola, el proyecto se llama Farol")
+            propuesta = "¿Probamos un acertijo corto?"
+            c.responder("Hola", propuesta=propuesta)
+            mensajes = self.srv.peticiones[0]["messages"]
+            self.assertEqual([m["role"] for m in mensajes], ["system", "user"])
+            self.assertNotIn("Farol", mensajes[0]["content"])
+            self.assertNotIn(propuesta, mensajes[0]["content"])
+            c.responder("Sí", propuesta=propuesta)
+            self.assertEqual(self.srv.peticiones[1]["messages"][-2],
+                             {"role": "assistant", "content": propuesta})
+
+    def test_chat_general_no_recupera_el_cafe_por_la_palabra_solo(self):
+        c = self.preparar([{"texto": "Vale."}, {"texto": "Un café."}])
+        with SQLiteMemoryService(":memory:") as memoria:
+            c.memoria = memoria
+            c.cfg["memoria"]["activada"] = True
+            memoria.recordar("bebida", "Prefiero el café solo")
+            c.responder("Hoy solo quiero charlar")
+            c.responder("¿Qué café me gusta?")
+            self.assertNotIn("café solo", self.sistema(0))
+            self.assertNotIn("Ejemplo breve", self.sistema(0))
+            self.assertIn("café solo", self.sistema(1))
 
     def test_el_tono_sigue_a_lo_que_dices_y_lo_serio_se_mantiene(self):
         c = self.preparar([{"texto": "Aquí estoy."}] * 4)

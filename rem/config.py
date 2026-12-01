@@ -16,7 +16,8 @@ DIR_DATOS = Path(os.environ["REMIA_DATOS"]).resolve() if os.environ.get("REMIA_D
 RAIZ_RECURSOS = (Path(os.environ["REMIA_RECURSOS"]).resolve()
                  if os.environ.get("REMIA_RECURSOS") else RAIZ)
 RUTA_CONFIG = DIR_DATOS / "config.json"
-VERSION = 3
+VERSION = 4
+MAX_MENSAJES = 16
 
 
 def _rutas_chatterbox(sistema=None):
@@ -61,7 +62,7 @@ PREDETERMINADA = {
         "precargar": True,
     },
     "conversacion": {
-        "max_mensajes": 8,
+        "max_mensajes": MAX_MENSAJES,
         "max_vueltas_herramientas": 4,
         "herramientas": "auto",  # auto (solo si parece una acción) | siempre | nunca
         # Qué dice Rem tras usar una herramienta:
@@ -207,7 +208,8 @@ def _validar_llm(cfg, avisos):
 _MIGRACIONES = ((2, "conversacion", "herramientas", "siempre", "auto"),
                 (2, "ollama", "temperatura", 0.6, 0.5),
                 (2, "conversacion", "respuesta_tras_herramienta", "directa", "mixto"),
-                (3, "ollama", "temperatura", 0.5, 0.7))
+                (3, "ollama", "temperatura", 0.5, 0.7),
+                (4, "conversacion", "max_mensajes", 8, MAX_MENSAJES))
 
 
 def _migrar(extra, cfg, avisos):

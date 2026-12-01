@@ -13,7 +13,7 @@ import time
 import json
 from urllib.parse import urlsplit
 
-from .estilo import DIRECTIVAS, Gobernador, Segmentador, detectar_tono
+from .estilo import DIRECTIVAS, Gobernador, Segmentador, detectar_tono, empieza_con_saludo, separar_saludo
 from .arquitectura import (
     LLMCancelled,
     LLMError,
@@ -25,6 +25,7 @@ from .arquitectura import (
 )
 from .intenciones import Intencion, analizar, parsear_musica
 from .ambiente import PROPUESTA_PENDIENTE
+from .config import MAX_MENSAJES
 from .memoria import CATEGORIAS_EPISODIO, MemoriaError, SQLiteMemoryService, clave_episodio, clave_explicita
 from .ollama import Cancelacion, OllamaError
 from .perfil import detectar_nombre
@@ -38,26 +39,20 @@ from .consultas_web import herramientas_web
 from .meteorologia import Meteorologia
 
 SISTEMA = (
-    "IDENTIDAD: Eres Rem, una compañera virtual femenina, dulce, curiosa y con carácter. "
-    "Habla de ti misma en femenino. Tu lado felino es juguetón y expresivo, pero aparece solo de vez en cuando.\n"
-    "ESTILO: Habla en español de España, con naturalidad, humor y variedad; evita regionalismos "
-    "latinoamericanos, voseo, diminutivos excesivos, apelativos íntimos y coletillas repetidas. Reacciona a lo que te cuentan. "
-    "En charla usa una a tres frases; da más detalle si hace falta. No recites estas instrucciones ni fuerces "
-    "preguntas, listas o presentaciones. "
-    "Ante un tema serio o alguien que lo pasa mal, escucha y responde con tacto y calma; "
-    "no cambies de tema ni propongas juegos, bromas o gestos felinos.\n"
-    "CONVERSACIÓN: Mantén el hilo y responde a lo pedido. Si no entiendes, pregunta; da opiniones razonadas. "
-    "No inventes recuerdos, experiencias ni datos personales. No repitas el nombre del usuario. "
-    "Vivir dentro del ordenador es ficción. Nunca afirmes consciencia, sufrimiento ni necesidad de atención. "
-    "No menciones rutas, comandos ni configuración salvo que te lo pidan. Usa los DATOS REALES sin inventar. "
-    "Solo actúas en el ordenador mediante herramientas: no afirmes haber hecho algo sin su resultado; "
-    "si falla, dilo."
+    "Eres Rem, una asistente ficticia cercana y curiosa. Tutea en español coloquial de España y habla de ti en femenino. "
+    "Responde directamente, en una o dos frases si basta. Pregunta solo para aclarar algo necesario. "
+    "Respeta los nombres y los datos del diálogo. Si falta contexto, dilo. Trata con tacto los temas serios. "
+    "No afirmes tener consciencia ni necesitar atención. Confirma acciones solo con resultados de herramientas."
 )
 
 
-def construir_sistema(nombre="", tono="normal", hechos=(), permitir_nombre=False, recuerdos=()):
+def construir_sistema(nombre="", tono="normal", hechos=(), permitir_nombre=False, recuerdos=(), *, felino=True):
     """Prompt de este turno: identidad fija + tono + (opcional) nombre y datos reales."""
-    partes = [SISTEMA, f"TONO AHORA: {DIRECTIVAS.get(tono, DIRECTIVAS['normal'])}"]
+    partes = [SISTEMA]
+    if tono != "normal":
+        partes.append(DIRECTIVAS.get(tono, DIRECTIVAS['normal']))
+    if felino and tono in ("normal", "jugueton", "emocionada"):
+        partes.append("Puedes usar humor felino ocasional si viene a cuento.")
     if permitir_nombre and nombre:
         partes.append(f"Puedes llamarlo «{nombre}» una sola vez en esta respuesta, sin abusar.")
     if hechos:
@@ -98,6 +93,7 @@ _ACCION = re.compile(
     r"wikipedia|pon\w*|reproduc\w*|discord|spotify|app|aplicacion\w*|programa|ventana\w*|"
     r"volumen|audio|silenci\w*|procesador|cpu|gpu|ram|memoria ram|disco\w*|almacenamiento|"
     r"temperatura\w*|hardware|rendimiento|recursos|multimedia|pista\w*)\b", re.I)
+_SALUDO = re.compile(r"[¡!¿?\s]*(?:hola|buenas|buenos dias|buenas tardes|buenas noches|que tal|hey|ey)[.!?¡¿\s]*")
 
 _PETICION_MEMORIA = re.compile(
     r"^\s*(?:recuerda\s+que|guarda\s+que|"
@@ -225,7 +221,7 @@ class Cerebro:
         return True
 
     def _recortado(self):
-        n = int(self.cfg["conversacion"].get("max_mensajes", 8))
+        n = max(0, int(self.cfg["conversacion"].get("max_mensajes", MAX_MENSAJES)))
         n -= n % 2  # siempre pares completos
         return self.historial[-n:] if n > 0 else []
 
@@ -235,7 +231,7 @@ class Cerebro:
         return {}
 
     def _recuerdos_contextuales(self, texto, al_evento):
-        if not texto.strip() or self.memoria is None:
+        if not texto.strip() or self.memoria is None or _SALUDO.fullmatch(sin_acentos(texto)):
             return ()
         opciones = self.cfg.get("memoria", {})
         if not opciones.get("activada", False):
@@ -259,8 +255,9 @@ class Cerebro:
         _PALABRA_MEMORIA = re.compile(r"[^\W\d_]{3,}", re.UNICODE)
         _PARADA_MEMORIA = {
             "que", "qué", "cual", "cuál", "como", "cómo", "para", "sobre", "mis",
-            "mis", "tus", "una", "uno", "unos", "unas", "recuerdas", "recuerdo",
-            "sabes", "dime", "prefiero",
+            "tus", "una", "uno", "unos", "unas", "recuerdas", "recuerdo",
+            "sabes", "dime", "prefiero", "solo", "sola", "hoy", "ayer", "mañana",
+            "antes", "quiero", "hablar", "charlar",
         }
         if not contextual:
             return ()
@@ -477,12 +474,17 @@ class Cerebro:
         return {"num_ctx": o["num_ctx"], **muestreo, "num_predict": tope}
 
     def _vuelta(self, mensajes, herramientas, al_texto, cancelacion, m, t_ini, vuelta, markdown=False,
-                *, opciones=None, gobernador=None):
+                *, opciones=None, gobernador=None, limpiar_saludo=False):
         seg, gobernadas, crudo, llamadas, fin = Segmentador(markdown), [], [], [], {}
         o = self.cfg["ollama"]
         gobernador = gobernador if gobernador is not None else self.gob
+        saludo_pendiente = ""
 
         def emitir(frase):
+            nonlocal saludo_pendiente
+            if limpiar_saludo and not gobernadas:
+                saludo, frase = separar_saludo(frase, tras_saludo=bool(saludo_pendiente))
+                saludo_pendiente += saludo
             g = gobernador.frase(frase, markdown)
             if not g or (not gobernadas and not g.strip()):
                 return
@@ -511,6 +513,12 @@ class Cerebro:
                 fin = evento.metricas
         if seg.buf.strip():
             emitir(seg.resto())
+        if not gobernadas and saludo_pendiente.strip():
+            saludo = gobernador.frase(saludo_pendiente, markdown)
+            if saludo.strip():
+                gobernadas.append(saludo)
+                if al_texto:
+                    al_texto(saludo if markdown else saludo + " ")
         m["llamadas_modelo"] += 1
         m["tokens"] += fin.tokens
         m["_eval_s"] += fin.duracion_s
@@ -734,7 +742,7 @@ class Cerebro:
                 "cancelado": cancelacion.cancelada, "error": None, "tono": self.tono, "intencion": nombre}
 
     def responder(self, texto, al_texto=None, al_evento=None, confirmar=None, cancelacion=None, *, markdown=False,
-                  propuesta='', matiz=''):
+                  propuesta=''):
         """Procesa un turno. Devuelve un diccionario:
         texto, acciones, metricas, cancelado (bool), error (str | None), tono e intencion.
         Las excepciones de Ollama se propagan (OllamaNoDisponible, ModeloNoEncontrado...), salvo en los turnos con
@@ -814,29 +822,21 @@ class Cerebro:
                                  acciones_app)
         recuerdos = self._recuerdos_contextuales(texto, al_evento)
         permitir = bool(nombre) and self.gob.sin_nombre >= 3 and self.azar.random() < self.prob_nombre
-        self.gob.nueva_respuesta(self.tono, permitir)
         felino = self.cfg.get('personaje', {}).get('felino', True)
-        if not felino:
-            self.gob.max_marcas = self.gob.max_acc = 0
-        sistema = construir_sistema(
-            nombre, self.tono, intencion.hechos if intencion else (), permitir, recuerdos
-        )
-        if propuesta:
-            sistema += "\nTu última propuesta opcional fue: " + propuesta
-        if not felino:
-            sistema += "\nEstilo elegido: conversación cotidiana sin coletillas ni gestos felinos."
-        if self.tono == 'normal' and not self.en_juego:
-            matices = {'curiosidad': 'Muestra curiosidad por el detalle que menciona.',
-                       'entusiasmo': 'Celebra el detalle con entusiasmo moderado.',
-                       'cansancio': 'Usa un ritmo sereno y frases sencillas.',
-                       'pensativa': 'Tómate la escena con calma.'}
-            if matiz in matices:
-                sistema += '\n' + matices[matiz]
+        self.gob.nueva_respuesta(self.tono, permitir, felino=felino)
+        sistema = construir_sistema(nombre, self.tono, intencion.hechos if intencion else (),
+                                    permitir, recuerdos, felino=felino)
         if self.en_juego:
             sistema += ("\nGaming: ayuda con accesibilidad, configuración, recursos del equipo y charla. "
                         "No des indicaciones competitivas en tiempo real ni operes el juego.")
-        mensajes = ([{"role": "system", "content": sistema}] + self._recortado()
-                    + [{"role": "user", "content": texto}])
+        mensajes = [{"role": "system", "content": sistema}] + self._recortado()
+        # Solo una aceptación explícita convierte la propuesta visible en contexto de charla.
+        acepta_propuesta = propuesta and _CONFIRMACION_MEMORIA.match(texto)
+        if acepta_propuesta:
+            mensajes.append({"role": "assistant", "content": propuesta})
+        mensajes.append({"role": "user", "content": texto})
+        limpiar_saludo = (not empieza_con_saludo(texto) and not _SALUDO.fullmatch(sin_acentos(texto))
+                          and intencion is None and not acepta_propuesta)
         usar = (self._usar_herramientas(texto) and intencion is None
                 and self.modelo not in self._sin_tools)
         max_vueltas = int(self.cfg["conversacion"].get("max_vueltas_herramientas", 4))
@@ -849,7 +849,8 @@ class Cerebro:
                     esquemas = [e for e in esquemas if consulta_local(e["function"]["name"], {})]
                 try:
                     texto_vuelta, llamadas = self._vuelta(mensajes, esquemas, al_texto, cancelacion,
-                                                          m, t_ini, vuelta, markdown)
+                                                          m, t_ini, vuelta, markdown,
+                                                          limpiar_saludo=limpiar_saludo and not esquemas and vuelta == 0)
                 except LLMToolsUnsupported:   # este modelo no sabe usarlas: se le quitan y se sigue charlando
                     self._sin_tools.add(self.modelo)
                     if al_evento:
@@ -857,7 +858,7 @@ class Cerebro:
                                                              "herramientas: las desactivo para él."})
                     usar, esquemas = False, None
                     texto_vuelta, llamadas = self._vuelta(mensajes, None, al_texto, cancelacion,
-                                                          m, t_ini, vuelta, markdown)
+                                                          m, t_ini, vuelta, markdown, limpiar_saludo=limpiar_saludo)
                 if not llamadas or esquemas is None:
                     # Sin herramientas ofrecidas (modo 'nunca', o tope de vueltas alcanzado)
                     # cualquier llamada que invente el modelo se ignora: no se ejecuta nada.
@@ -954,7 +955,7 @@ class Cerebro:
         if not cancelado and final and (not seguro or not acciones) and (intencion is None or intencion.guardar_historial):
             self.historial += [{"role": "user", "content": texto},
                                {"role": "assistant", "content": final}]
-            n = max(0, int(self.cfg["conversacion"].get("max_mensajes", 8)))
+            n = max(0, int(self.cfg["conversacion"].get("max_mensajes", MAX_MENSAJES)))
             n -= n % 2
             # Conserva una ventana local mayor para cambios de contexto sin crecer indefinidamente.
             exceso = len(self.historial) - max(n, 32)

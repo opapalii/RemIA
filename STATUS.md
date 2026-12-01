@@ -30,6 +30,16 @@ En dos pasadas con Ollama y Kokoro residentes, las medianas fueron **1,01–1,16
 
 [Arquitectura, órdenes y restauración](DESKTOP_ASSISTANT.md)
 
+## Naturalidad conversacional
+
+La fase 2 adopta un prompt breve sin ejemplos y amplía el historial predeterminado de cuatro a ocho pares. En 224 respuestas de Ollama con cuatro semillas, esa combinación dio el mejor equilibrio observado de continuidad, longitud y latencia. En el guion de validación, las coincidencias de referencias pasaron de 1/6 a 5/6 y la mediana hasta el primer fragmento visible de 3,04 a 1,72 s. Se conservó el muestreo de producción. El filtro de streaming quitó las 12 aperturas con «Hola» o «Hey» al reproducir los casos problemáticos previos. Persisten preguntas de relleno y confusiones puntuales de nombres. La regresión final pasó con 483 pruebas aprobadas y 11 omitidas. [Comparación y transcripciones](NATURALIDAD_CONVERSACIONAL.md)
+
+El modelo local de 4B conserva su muestreo. El prompt usa ejemplos de saludo y agradecimiento cuando corresponden al turno. Los estados de Character Life siguen guiando el avatar. El chat recibe una propuesta de iniciativa si el usuario la acepta explícitamente. Los saludos simples y las palabras comunes dejan de activar recuerdos por coincidencia casual. [Diagnóstico y comparación](NATURALIDAD_CONVERSACIONAL.md)
+
+En 24 mensajes cotidianos con Ollama real, la mediana de entrada pasó de 351,5 a 165,5 tokens. «Hola» pasó de 345 a 179 tokens y dejó de producir la apertura «¿Qué tal que te haya encontrado?». El modelo aún añadió saludos de relleno con frecuencia y falló al interpretar un nombre en la prueba de cinco turnos. El diagnóstico recoge las 29 comparaciones y los controles de muestreo.
+
+La regresión final aislada ejecutó 491 pruebas con Python 3.15 y PySide6. Aprobaron 480 y se omitieron 11.
+
 ## Character Life 2.0
 
 La escena, el chat y la mascota comparten conversación, voz y un visor Live2D. El personaje responde a eventos locales y conserva sus intereses en SQLite si se habilita la memoria. Las propuestas requieren activación en **Ajustes → Avatar**. Con la frecuencia más alta se verificó una propuesta tras tres minutos de inactividad, su retirada 15 segundos después y el silencio hasta otro turno.

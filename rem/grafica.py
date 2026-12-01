@@ -993,7 +993,6 @@ class Ventana(QObject):
         self.ocupada = True
         if not vision:
             self.eventos.publicar('turno', texto=texto)
-        matiz = self.personaje.emocion
         cancelacion = self.cancelacion = Cancelacion()
         turno = self._turno_audio = time.monotonic()
         self._primer_audio = False
@@ -1070,8 +1069,7 @@ class Ventana(QObject):
                         resultado = self.cerebro.responder(texto, al_texto=texto_recibido, confirmar=confirmar,
                                                            al_evento=eventos_consulta,
                                                            cancelacion=cancelacion, markdown=True,
-                                                           propuesta=propuesta if not perfil and host_local(self.cfg['ollama']['host']) else '',
-                                                           matiz=matiz if not perfil else '')
+                                                           propuesta=propuesta if not perfil and host_local(self.cfg['ollama']['host']) else '')
                 if resultado.get('error') and not cancelacion.cancelada:
                     error = str(resultado['error'])
                 if not cancelacion.cancelada and 'metricas' in resultado:

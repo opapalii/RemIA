@@ -40,6 +40,11 @@ class PruebasTono(unittest.TestCase):
 
 
 class PruebasGobernador(unittest.TestCase):
+    def test_desactivar_estilo_felino_conserva_emojis_generales(self):
+        g = Gobernador()
+        g.nueva_respuesta(felino=False)
+        self.assertEqual(g.frase("Nya, vale. 😺😊"), "Vale. 😊")
+
     def test_marcas_acciones_y_emojis_respetan_el_tono(self):
         g = Gobernador()
         g.nueva_respuesta("serio")

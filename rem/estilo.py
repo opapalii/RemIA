@@ -19,11 +19,21 @@ _ETIQUETA_VOZ = re.compile(
 _RE_ACCION_MD = re.compile(r"(?<!\*)\*(?![\s*])[^*\n]{2,80}(?<!\s)\*(?!\*)")
 _RE_NEGRITA = re.compile(r"\*\*([^*\n]+)\*\*")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF][\uFE0F\u200d]*")
+_EMOJI_FELINO = frozenset("🐱🐈🐾😺😸😹😻😼😽🙀😿😾")
 _FIN_FRASE = re.compile(r"[.!?…]+[\"»”')\]]*\s+|\n+")
 _FIN_FRASE_MD = re.compile(r"(?<!\d)[.!?…]+[\"»”')\]*_`]*(?:[ \t]+|\n+)|\n+")
 _CERCA = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*(?:\n|$)")
 _VINETA = re.compile(r"^ {0,3}\*[ \t]")
 _CODIGO_EN_LINEA = re.compile(r"(`+[^`\n]+`+)")
+_SALUDO_INICIAL = re.compile(
+    r"^(?:hola|hey|ey|buenas(?: tardes| noches)?|buenos d[ií]as)(?=[\s!.,¿?]|$)", re.I
+)
+_SALUDO_DE_RELLENO = re.compile(
+    r"^\s*¡?(?:hola|hey|ey|buenas)[!.…]+\s*"
+    r"(?:¿(?:qu[eé] tal|c[oó]mo est[aá]s)\?\s*)?",
+    re.I,
+)
+_PREGUNTA_DE_SALUDO = re.compile(r"^\s*¿(?:qu[eé] tal|c[oó]mo est[aá]s)\?\s*", re.I)
 _BORRAR = "\0"
 _ADJ = ("listo cansado contento preparado seguro ocupado encantado agradecido sorprendido nervioso "
         "emocionado confundido enfadado harto agotado tranquilo despierto dispuesto animado asustado "
@@ -38,7 +48,7 @@ LIMITES = {"normal": (2, 1, 2), "jugueton": (2, 1, 2), "emocionada": (2, 1, 2),
            "tecnico": (1, 0, 1), "carinoso": (0, 0, 1), "serio": (0, 0, 0)}
 DIRECTIVAS = {
     "normal": "cálido, cercano y ligeramente travieso; responde breve si basta con una frase.",
-    "jugueton": "juguetona y exagerada, con humor y reacciones cómicas, sin alargar una respuesta sencilla.",
+    "jugueton": "Usa humor ligero cuando encaje con lo que pide el usuario.",
     "emocionada": "entusiasta; das opiniones concretas con argumentos y desarrollas lo necesario.",
     "tecnico": "compañera técnica clara y precisa; explica los pasos necesarios y, como mucho, una broma suave.",
     "carinoso": "cariñosa, tranquila y comprensiva; dedica espacio a lo importante, sin bromas ni gatuneo.",
@@ -128,6 +138,19 @@ def bloque_codigo(texto):
     return _CERCA.match(texto) is not None
 
 
+def empieza_con_saludo(texto):
+    return bool(_SALUDO_INICIAL.match(texto.lstrip("¡ \t\r\n")))
+
+
+def separar_saludo(texto, tras_saludo=False):
+    coincidencia = _SALUDO_DE_RELLENO.match(texto)
+    if tras_saludo and coincidencia is None:
+        coincidencia = _PREGUNTA_DE_SALUDO.match(texto)
+    if coincidencia is None:
+        return "", texto
+    return coincidencia[0], texto[coincidencia.end():]
+
+
 def feminizar(texto):
     """'estoy listo' -> 'estoy lista' (solo cuando habla de sí misma)."""
     return _RE_FEM.sub(lambda m: f"{m.group(1)} {m.group(2) or ''}{m.group(3)[:-1]}a", texto)
@@ -156,9 +179,12 @@ class Gobernador:
         self.correcciones = 0
         self.nueva_respuesta()
 
-    def nueva_respuesta(self, tono="normal", permitir_nombre=False):
+    def nueva_respuesta(self, tono="normal", permitir_nombre=False, *, felino=True):
         self.tono, self.permitir_nombre = tono, permitir_nombre
+        self.felino = felino
         self.max_marcas, self.max_acc, self.max_emo = LIMITES.get(tono, LIMITES["normal"])
+        if not felino:
+            self.max_marcas = self.max_acc = 0
         if len(self.con_marca) == 2 and all(self.con_marca):
             self.max_marcas = min(self.max_marcas, 1)   # no gatunear en todas las respuestas seguidas
         self._nm = self._na = self._ne = 0
@@ -229,6 +255,8 @@ class Gobernador:
         en_frase = {"n": 0}
 
         def sust(m):
+            if not self.felino and m.group(0)[0] in _EMOJI_FELINO:
+                return ""
             if self._ne < self.max_emo and en_frase["n"] == 0:
                 self._ne += 1
                 en_frase["n"] += 1
