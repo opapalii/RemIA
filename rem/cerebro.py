@@ -11,6 +11,7 @@ import re
 import threading
 import time
 import json
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from .estilo import DIRECTIVAS, Gobernador, Segmentador, detectar_tono, empieza_con_saludo, separar_saludo
@@ -101,6 +102,10 @@ _PETICION_MEMORIA = re.compile(
     r"^\s*(?:recuerda\s+que|guarda\s+que|"
     r"quiero\s+que\s+recuerdes\s+que|apunta\s+para\s+el\s+futuro\s+que)\s+(.+?)\s*$",
     re.IGNORECASE | re.DOTALL,
+)
+_TIPO_MEMORIA = re.compile(
+    r"\s*(?:guarda|anota) como (" + "|".join(CATEGORIAS_EPISODIO).replace("ó", "[oó]")
+    + r")(?:\s+hasta\s+(\d{4}-\d{2}-\d{2}))?\s*:\s*(.+?)\s*", re.I | re.S,
 )
 _NEGACION_MEMORIA = re.compile(
     r"^\s*(?:no\s+(?:recuerdes|guardes|apuntes)|"
@@ -229,7 +234,8 @@ class Cerebro:
 
     def _filtro_episodios(self):
         if isinstance(self.memoria, SQLiteMemoryService):
-            return {'incluir_episodios': self.cfg.get('personaje', {}).get('episodios', False)}
+            return {"incluir_episodios": self.cfg.get("personaje", {}).get("episodios", False),
+                    "excluir_desactivadas": True}
         return {}
 
     def _recuerdos_contextuales(self, texto, al_evento):
@@ -298,11 +304,11 @@ class Cerebro:
         """Guarda solo una orden inequívoca y devuelve una respuesta fija o None."""
         if _NEGACION_MEMORIA.search(texto) or _HIPOTESIS_MEMORIA.search(texto):
             return None
-        episodio = re.fullmatch(r"\s*(?:guarda|anota) como (proyecto|pendiente|acontecimiento|preferencia|conversaci[oó]n)\s*:\s*(.+?)\s*", texto, re.I | re.S)
+        episodio = _TIPO_MEMORIA.fullmatch(texto)
         coincidencia = episodio or _PETICION_MEMORIA.match(texto)
         if not coincidencia:
             return None
-        contenido = coincidencia.group(2 if episodio else 1).strip()
+        contenido = coincidencia.group(3 if episodio else 1).strip()
         if not contenido or (not episodio and ("?" in contenido or contenido.endswith("..."))):
             return None
         if self.memoria is None:
@@ -318,13 +324,27 @@ class Cerebro:
             return mensaje
         if episodio and not self.cfg.get('personaje', {}).get('episodios'):
             return 'Activa la memoria episódica en Ajustes → Sistema para guardar ese episodio.'
-        categoria = 'explicit'
+        categoria = "hecho"
+        caduca = None
         if episodio:
-            categoria = next(c for c in CATEGORIAS_EPISODIO if sin_acentos(c) == sin_acentos(episodio.group(1)))
+            categoria = next(c for c in CATEGORIAS_EPISODIO if sin_acentos(c) == sin_acentos(episodio.group(1).casefold()))
+            if episodio.group(2) or categoria == "temporal":
+                try:
+                    caduca = (datetime.strptime(episodio.group(2) or "", "%Y-%m-%d").replace(
+                        tzinfo=timezone.utc) + timedelta(days=1)).isoformat()
+                except (ValueError, OverflowError):
+                    return "Indica la fecha de caducidad como «Guarda como temporal hasta AAAA-MM-DD: …»."
+        else:
+            correccion = re.fullmatch(r"ya no (.+?)[,;.]+\s*(?:ahora\s+)(.+)", contenido, re.I | re.S)
+            if correccion and clave_explicita(correccion[1]) == clave_explicita(correccion[2]):
+                contenido = correccion[2]
+            if re.match(r"(?:mi .{1,60} favorit[oa] es|prefiero|para .{1,60} prefiero)\b", contenido, re.I):
+                categoria = "preferencia"
         clave = clave_episodio(categoria, contenido) if episodio else clave_explicita(contenido)
         try:
+            extras = {"caduca_en": caduca} if caduca else {}
             self.memoria.guardar_recuerdo(
-                clave, contenido, categoria=categoria, origen="episodio" if episodio else "user"
+                clave, contenido, categoria=categoria, origen="episodio" if episodio else "user", **extras,
             )
         except MemoriaError as error:
             mensaje = f"No he podido guardar ese recuerdo: {error}"
@@ -367,7 +387,8 @@ class Cerebro:
             if retomar:
                 if not self.cfg.get('personaje', {}).get('episodios'):
                     return 'La memoria episódica está desactivada.'
-                pendientes = self.memoria.buscar_recuerdos('pendiente', categorias=['pendiente'], limite=1)
+                pendientes = self.memoria.buscar_recuerdos('pendiente', categorias=['pendiente'], limite=1,
+                                                          **self._filtro_episodios())
                 return ('Dejaste pendiente: ' + pendientes[0].valor if pendientes
                         else 'Aún no hay un tema pendiente guardado.')
             recuerdos = (
@@ -375,6 +396,8 @@ class Cerebro:
                 if consulta
                 else self.memoria.listar_recuerdos(**self._filtro_episodios())[:limite]
             )
+            if consulta and not recuerdos and isinstance(self.memoria, SQLiteMemoryService):
+                recuerdos = self.memoria.buscar_contexto(consulta, limite=limite, **self._filtro_episodios())
         except MemoriaError as error:
             mensaje = f"No he podido consultar los recuerdos: {error}"
             if al_evento:
@@ -417,7 +440,10 @@ class Cerebro:
         nuevo_valor = coincidencia.group(2).strip() if es_actualizacion else ""
         objetivo = re.sub(r"^(?:mi|mis|el|la|los|las)\s+", "", objetivo, flags=re.IGNORECASE)
         try:
-            resultados = self.memoria.buscar_recuerdos(objetivo, limite=2)
+            if isinstance(self.memoria, SQLiteMemoryService):
+                resultados = self.memoria.buscar_recuerdos(objetivo, limite=2, palabras_completas=True)
+            else:
+                resultados = self.memoria.buscar_recuerdos(objetivo, limite=2)
         except MemoriaError as error:
             return f"No he podido modificar los recuerdos: {error}"
         if not resultados:

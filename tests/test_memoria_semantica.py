@@ -1,9 +1,11 @@
 import tempfile
 import time
 import unittest
+import copy
 from pathlib import Path
 
-from rem.cerebro import construir_sistema
+from rem import config
+from rem.cerebro import Cerebro, construir_sistema
 from rem.memoria import SQLiteMemoryService
 from rem.recuperacion import consulta_contextual
 
@@ -63,7 +65,7 @@ class MemoriaSemanticaTests(unittest.TestCase):
 
     def test_presupuesto_mide_bloque_completo_y_registra_lo_incluido(self):
         with SQLiteMemoryService(":memory:") as memoria:
-            largo = memoria.guardar_recuerdo("dibujo", "🎨" * 100)
+            memoria.guardar_recuerdo("dibujo", "🎨" * 100)
             corto = memoria.guardar_recuerdo("bebida", "Café")
             recuerdos = sorted(memoria.listar_recuerdos(), key=lambda r: r.id)
             traza = {}
@@ -73,3 +75,39 @@ class MemoriaSemanticaTests(unittest.TestCase):
             self.assertNotIn("🎨", sistema)
             self.assertLessEqual(traza["cota_tokens"], 270)
             self.assertEqual(construir_sistema(recuerdos=recuerdos, presupuesto_memoria=0), base)
+
+    def test_entidades_similares_alias_y_desactivacion(self):
+        with SQLiteMemoryService(":memory:") as memoria:
+            milo = memoria.guardar_recuerdo("a", "Mi gato Milo juega en el balcón", categoria="hecho")
+            mila = memoria.guardar_recuerdo("b", "Mi gato Mila duerme en el balcón", categoria="hecho")
+            memoria.guardar_recuerdo("alias:milín", "Milín = Milo", categoria="alias", origen="episodio")
+            self.assertEqual([r.id for r in memoria.buscar_contexto("¿Dónde juega mi gato Milo?")], [milo])
+            self.assertEqual([r.id for r in memoria.buscar_contexto("¿Dónde duerme mi gato Mila?")], [mila])
+            self.assertEqual(memoria.buscar_contexto("¿Dónde juega Milín?")[0].id, milo)
+            memoria.activar_categoria("alias", False)
+            self.assertFalse(memoria.buscar_contexto("¿Dónde juega Milín?"))
+            memoria.activar_categoria("hecho", False)
+            self.assertFalse(memoria.buscar_contexto("Milo"))
+            self.assertEqual(len(memoria.listar_recuerdos()), 3)
+
+    def test_correccion_explicita_es_reversible_y_caducidad_no_borra(self):
+        cfg = copy.deepcopy(config.PREDETERMINADA)
+        cfg["memoria"]["activada"] = cfg["personaje"]["episodios"] = True
+        with SQLiteMemoryService(":memory:") as memoria:
+            cerebro = Cerebro(cfg, None, None, memoria=memoria)
+            cerebro.responder("Recuerda que mi color favorito es azul.")
+            anterior = memoria.listar_recuerdos()[0]
+            cerebro.responder("Recuerda que ya no mi color favorito es azul, ahora mi color favorito es verde.")
+            actual = memoria.listar_recuerdos()[0]
+            self.assertEqual(actual.id, anterior.id)
+            self.assertIn("verde", actual.valor)
+            revision, = memoria.revisiones(actual.id)
+            self.assertEqual(revision["source"], anterior.origen)
+            self.assertTrue(memoria.restaurar_revision(actual.id, revision["id"]))
+            self.assertEqual(memoria.recuperar(anterior.clave), anterior.valor)
+            cerebro.responder("Guarda como temporal hasta 2000-01-02: Préstamo del libro")
+            self.assertFalse(memoria.buscar_contexto("préstamo"))
+            self.assertFalse(memoria.buscar_recuerdos("préstamo"))
+            self.assertEqual(len(memoria.listar_recuerdos(incluir_inactivos=True)), 2)
+            memoria.eliminar_recuerdo(actual.id)
+            self.assertFalse(memoria.revisiones(actual.id))

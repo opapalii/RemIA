@@ -18,3 +18,9 @@ Para activar MiniLM, prepara un Python 3.11–3.14 con `onnxruntime`, `numpy` y 
 ## 2. Recuperación híbrida
 
 Se combinan términos completos, coseno, fecha de modificación e importancia. Una referencia breve como «¿Y eso?» puede usar el último mensaje del usuario. Los saludos quedan fuera de la búsqueda. La búsqueda contextual usa el índice disponible y mantiene la búsqueda literal para identificar de forma inequívoca qué fila se modifica. El modelo conversacional conserva el sistema breve y ocho pares de historial por defecto. El presupuesto `memoria.max_tokens_prompt` cuenta conservadoramente los bytes UTF-8 de todo el bloque, incluidos delimitadores e instrucciones, para el tokenizador con respaldo por bytes del modelo local. El valor cero desactiva el bloque y el valor inicial es 768. Los identificadores y la cota efectiva viajan en las métricas del turno.
+
+## 3. Entidades y consolidación
+
+`Recuerda que…` guarda hechos y preferencias explícitos. `Guarda como categoría: …` admite además proyecto, acontecimiento, conversación, pendiente y alias. `Guarda como temporal hasta AAAA-MM-DD: …` fija el vencimiento al terminar ese día UTC. Las filas vencidas se conservan para el inspector. El estado narrativo mantiene su tabla de personaje y queda fuera de las búsquedas de hechos.
+
+Los nombres escritos con mayúscula y los nombres citados tras un tipo de entidad aportan una coincidencia exacta. Cada nombre puede agrupar recuerdos que lo mencionan. `Guarda como alias: Milín = Milo` declara una equivalencia explícita. Los cambios de preferencias se consolidan cuando tienen un atributo inequívoco, como «mi color favorito». Las afirmaciones ambiguas se mantienen separadas. Cada edición o corrección archiva el valor anterior con su procedencia y sus fechas. Restaurar una revisión archiva a su vez la versión sustituida. El borrado explícito elimina la fila y sus revisiones y vectores asociados.
