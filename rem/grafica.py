@@ -799,7 +799,7 @@ class Ventana(QObject):
             return
         self.envolvente.evento(evento)
         tipo = evento.get('tipo')
-        if tipo in ('fin', 'silencio'):
+        if tipo in ('fin', 'fin_fragmento', 'silencio'):
             self.fraseReproducida.emit('')
             self._pausa_expresion.stop()
             self._mostrar_pauta(None)
@@ -812,10 +812,10 @@ class Ventana(QObject):
             self._mostrar_pauta(evento.get('pauta'))
         if tipo == 'inicio' and self._fase != 'cancelando':
             self.mostrar_estado('Reproduciendo…', 'hablando')
-        elif evento.get('tipo') == 'fin' and self._fase == 'hablando':
-            if self.manos and self._activacion.abierta:
+        elif tipo in ('fin', 'fin_fragmento') and self._fase == 'hablando':
+            if tipo == 'fin' and self.manos and self._activacion.abierta:
                 self._activacion.renovar()
-            if self.ocupada:
+            if self.ocupada or tipo == 'fin_fragmento':
                 self.mostrar_estado('Preparando respuesta…', 'pensando')
             elif self.manos and self._micro is not None:
                 self.mostrar_estado('Escuchando…', 'escuchando')
@@ -1034,10 +1034,10 @@ class Ventana(QObject):
                 if voz_consulta:
                     fragmento = voz_consulta
                 if not cancelacion.cancelada and fragmento.strip() and not bloque_codigo(fragmento):
-                    pauta = expresion.interpretar(fragmento)
-                    encolada = self.hablante.decir(fragmento, pauta, turno, cancelacion=cancelacion)
-                    if pauta and not encolada:
-                        self.s.expresion.emit((cancelacion, pauta))
+                    if not self.hablante.decir(fragmento, expresion.interpretar, turno, cancelacion=cancelacion):
+                        pauta = expresion.interpretar(fragmento)
+                        if pauta:
+                            self.s.expresion.emit((cancelacion, pauta))
 
             def confirmar(pregunta):
                 evento = threading.Event()

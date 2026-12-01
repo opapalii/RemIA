@@ -165,13 +165,16 @@ class MotorChatterbox:
             c = self.cfg
             pet = {"id": self._idp, "texto": texto, "exageracion": c.get("exageracion", 0.5),
                    "temperatura": c.get("temperatura", 0.8), "cfg_weight": c.get("cfg_weight", 0.5)}
+            if pauta:
+                pet["pausa_ms"] = pauta.pausa_ms
             if c.get("proveedor", "chatterbox") == "kokoro":
                 pitch, velocidad = c.get("kokoro_pitch", 0.0), c.get("kokoro_velocidad", 1.0)
                 if pauta:
                     pitch = max(-12, min(12, pitch + pauta.pitch))
                     velocidad = max(.5, min(2, velocidad * (1 + pauta.velocidad)))
-                    pet["pausa_ms"] = pauta.pausa_ms
                 pet.update(pitch=pitch, velocidad=velocidad)
+            elif pauta and pauta.exageracion:
+                pet["exageracion"] = max(0., pet["exageracion"] + pauta.exageracion)
             try:
                 proc.stdin.write(json.dumps(pet, ensure_ascii=False) + "\n")
                 proc.stdin.flush()
@@ -482,7 +485,7 @@ class Hablante:
                 return False
             for f in frases:
                 self._pend += 1
-                self._texto_q.put((self._epoca, f, pauta, turno))
+                self._texto_q.put((self._epoca, f, pauta(f) if callable(pauta) else pauta, turno))
         return bool(frases)
 
     def silenciar(self):
@@ -549,7 +552,7 @@ class Hablante:
             if texto is None or epoca != self._epoca or not self.activa:
                 continue
             try:
-                if pauta and self.cfg.get("proveedor") == "kokoro":
+                if pauta:
                     ruta, dur, gen_s = self.motor.generar(texto, pauta)
                 else:
                     ruta, dur, gen_s = self.motor.generar(texto)
@@ -611,5 +614,4 @@ class Hablante:
                     self.reproducidas += 1
                     self.ultima = {"generar_s": gen_s, "duracion_s": dur}
                 termino = self._pend == 0
-            if termino:
-                self.avisar({"tipo": "fin", "turno": turno, "epoca": epoca})
+            self.avisar({"tipo": "fin" if termino else "fin_fragmento", "turno": turno, "epoca": epoca})

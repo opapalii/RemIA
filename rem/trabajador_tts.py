@@ -123,7 +123,11 @@ def main(argv=None):
         if pet.get("cmd") == "salir":
             break
         idp = pet.get("id")
+        ruta = None
         try:
+            pausa_ms = pet.get("pausa_ms", 0)
+            if type(pausa_ms) is not int or not 0 <= pausa_ms <= 150:
+                raise ValueError("Pausa fuera de 0 a 150 ms")
             kw = dict(exaggeration=float(pet.get("exageracion", 0.7)), temperature=float(pet.get("temperatura", 0.7)),
                       cfg_weight=float(pet.get("cfg_weight", 0.5)), language_id="es")
             t0 = time.perf_counter()
@@ -132,15 +136,22 @@ def main(argv=None):
             x = wav.squeeze(0).cpu().numpy()
             fd, ruta = tempfile.mkstemp(prefix="rem_tts_", suffix=".wav")
             os.close(fd)
+            tasa = int(motor.sr)
+            pausa = tasa * pausa_ms // 1000
             with wave.open(ruta, "wb") as w:
                 w.setnchannels(1)
                 w.setsampwidth(2)
-                w.setframerate(int(motor.sr))
-                w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
-            enviar({"tipo": "audio", "id": idp, "ruta": ruta, "duracion_s": len(x) / float(motor.sr),
+                w.setframerate(tasa)
+                w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes() + bytes(pausa * 2))
+            enviar({"tipo": "audio", "id": idp, "ruta": ruta, "duracion_s": (len(x) + pausa) / tasa,
                     "generar_s": time.perf_counter() - t0})
         except Exception as e:  # noqa: BLE001
             referencia_preparada = None
+            if ruta:
+                try:
+                    os.unlink(ruta)
+                except OSError:
+                    pass
             enviar({"tipo": "error", "id": idp, "error": f"{type(e).__name__}: {e}"})
     return 0
 

@@ -34,6 +34,12 @@ El VAD deja el dispositivo abierto mientras espera. Faster-whisper solo recibe f
 
 El título del centro, la mascota y su bandeja muestran el estado del micrófono. **Silenciar micrófono** invalida el turno de captura y cualquier transcripción pendiente. Una confirmación sensible pone en pausa la escucha, que se reanuda si el modo sigue activo. El diálogo o botón explícito sigue autorizando la acción. El modo usa únicamente PCM en RAM.
 
+## Fase 4
+
+La pauta local se calcula sobre el fragmento que se pronuncia. La puntuación y el contexto fijan una pausa corta. Kokoro conserva el control de velocidad del modelo y el ajuste de tono con Rubber Band. Chatterbox recibe una variación moderada de su parámetro real de exageración. Los dos trabajadores añaden la pausa al PCM del fragmento. Los controles de tono y velocidad solo modifican Kokoro.
+
+Las etiquetas emocionales conocidas, los adornos y los destinos de enlaces se eliminan del texto hablado. Los ajustes del personaje y el estilo felino siguen en sus rutas existentes. La pauta y el movimiento de boca entran cuando arranca la reproducción y se limpian al terminar cada fragmento, también entre fragmentos si la síntesis aún está trabajando. La fase de escucha o procesamiento vuelve a la escena por el mismo bus. El prompt conversacional se conserva.
+
 ## Mediciones
 
 Se reutilizó el banco de latencia de escritorio con «Hola» y «Cuéntame un chiste», semillas 41, 73 y 123, conversación nueva por turno y la misma copia de configuración. Ollama sirvió el 4B en localhost y Kokoro sintetizó en CPU. Ambos estaban residentes y cada versión ejecutó seis turnos. El banco simuló la duración de la reproducción. El reloj comienza al enviar el texto a `Cerebro`, después de la captura y la transcripción.

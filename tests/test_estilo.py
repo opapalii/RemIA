@@ -66,6 +66,8 @@ class PruebasVoz(unittest.TestCase):
         self.assertEqual(limpiar_para_voz(t), "Abre en o . Listo".replace(" .", "."))
         self.assertEqual(limpiar_para_voz("¡Nya~! Hola", interjecciones=True), "¡Nya! Hola")
         self.assertEqual(limpiar_para_voz("🐱🐾 *ronronea*"), "")
+        self.assertEqual(limpiar_para_voz('[feliz] ¡Mira [el manual](https://example.test/)! <break/>'),
+                         '¡Mira el manual!')
 
     def test_trocear_la_primera_frase_sola_y_sin_pasarse_de_largo(self):
         trozos = trocear_para_voz("Hola. Qué tal. Muy bien. Y tú. " + "palabra " * 60, max_chars=100)

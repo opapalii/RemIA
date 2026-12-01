@@ -127,7 +127,7 @@ class Envolvente:
                 self.timer.start()
             else:
                 self.timer.stop()
-        elif evento.get('tipo') in ('fin', 'silencio'):
+        elif evento.get('tipo') in ('fin', 'fin_fragmento', 'silencio'):
             self.activa = False
             self.timer.stop()
             self.nivel = 0.

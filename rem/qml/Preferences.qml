@@ -388,7 +388,7 @@ Drawer {
                         Encabezado { text: "Expresividad de las respuestas" }
                         Interruptor { id: expresionActiva; Accessible.name: "Expresividad de las respuestas" }
                     }
-                    Ayuda { text: "Adapta el avatar al texto y aplica variaciones suaves en Kokoro." }
+                    Ayuda { text: "Adapta el avatar al texto. Kokoro modula tono y velocidad, y Chatterbox ajusta la intensidad expresiva." }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: 2

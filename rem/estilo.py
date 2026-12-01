@@ -13,6 +13,9 @@ _FAM = {"nya": r"nya+n?", "miau": r"miau+|miao|meow(?:\s+meow)*", "mrrp": r"mrr+
         "hmph": r"hmph|hmpf|tsk|mou"}
 _RE_MARCA = re.compile(r"\b(?:" + "|".join(f"(?P<{k}>{v})" for k, v in _FAM.items()) + r")\b~*", re.I)
 _RE_ACCION = re.compile(r"\*(?!\*)[^*\n]{2,80}\*")
+_ETIQUETA_VOZ = re.compile(
+    r"(?i)(?:\[(?:alegr[ií]a|feliz|triste|sorpresa|enfadad[oa]|neutr[oa]|pausa|risa|suspiro|"
+    r"happy|sad|neutral|laugh|sigh|whisper|pause)\]|</?(?:emotion|prosody|break)\b[^>]*>)")
 _RE_ACCION_MD = re.compile(r"(?<!\*)\*(?![\s*])[^*\n]{2,80}(?<!\s)\*(?!\*)")
 _RE_NEGRITA = re.compile(r"\*\*([^*\n]+)\*\*")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF][\uFE0F\u200d]*")
@@ -253,13 +256,15 @@ def limpiar_para_voz(texto, interjecciones=False):
     """Solo lo que se debe pronunciar: sin código, rutas, opciones de terminal, acciones ni emojis."""
     t = re.sub(r"```.*?```", " ", texto or "", flags=re.S)
     t = re.sub(r"`[^`]*`", " ", t)
+    t = re.sub(r"\[([^\]\n]+)\]\(https?://[^)\n]+\)", r"\1", t)
+    t = _ETIQUETA_VOZ.sub(" ", t)
     t = re.sub(r"https?://\S+|www\.\S+", " ", t)
     t = re.sub(r"(?<![\w/])(?:~|\.{1,2})?/(?:[\w.\-]+/)+[\w.\-]*|\b[A-Za-z]:\\\S+", " ", t)
     t = re.sub(r"(?<!\S)--?[A-Za-z][\w-]*(?:=\S+)?", " ", t)
     t = _RE_ACCION.sub(" ", _RE_NEGRITA.sub(r"\1", t))
     t = _EMOJI.sub(" ", t)
     t = _RE_MARCA.sub(lambda m: m.group(0).replace("~", "") if interjecciones else " ", t)
-    t = re.sub(r"[*_#>~|]+", " ", t)
+    t = re.sub(r"[*_#<>~|•]+", " ", t)
     t = re.sub(r"[¡¿]\s*(?=[!?.,;]|$)", "", _tidy(t))
     t = re.sub(r"^[!?.,;\s]+", "", t)
     return t if re.search(r"[A-Za-zÁÉÍÓÚáéíóúÑñÜü0-9]", t) else ""

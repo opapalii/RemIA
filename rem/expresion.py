@@ -18,6 +18,9 @@ _PROSODIA = {
     "concentracion": (-.2, -.045, 100),
     "diversion": (.65, .065, 65),
 }
+_PAUSA = {".": 50, "?": 65, "!": 40, "…": 105, ":": 75, ";": 70}
+_EXAGERACION = {"alegria": .14, "sorpresa": .18, "diversion": .16,
+                "preocupacion": -.12, "concentracion": -.08}
 _MARCAS = [(estado, re.compile(patron)) for estado, patron in (
     ("preocupacion", r"\b(?:lo siento|siento mucho|lamento|que dificil|preocupante|entiendo que (?:duela|sea dificil))\b"),
     ("diversion", r"\b(?:jaj[ae]\w*|jej[ae]\w*|que gracioso|me hizo gracia|es broma)\b"),
@@ -35,6 +38,7 @@ class Pauta:
     pitch: float
     velocidad: float
     pausa_ms: int
+    exageracion: float = 0.
 
 
 class Expresion:
@@ -72,7 +76,9 @@ class Expresion:
             if estado in ("diversion", "sorpresa"):
                 estado = "neutral"
         pitch, velocidad, pausa = _PROSODIA[estado]
-        termina = bool(t.rstrip('»”"\')]*_').endswith((".", "!", "?", "…", ":")))
+        final = t.rstrip('»”"\')]*_')
+        pausa_final = _PAUSA.get(final[-1:], 0)
         return Pauta(estado, intensidad, pitch * intensidad * self.ajustes["pitch"] / 100,
                      velocidad * intensidad * self.ajustes["velocidad"] / 100,
-                     round(pausa * intensidad * self.ajustes["pausas"] / 100) if termina else 0)
+                     round(max(pausa, pausa_final) * intensidad * self.ajustes["pausas"] / 100)
+                     if pausa_final else 0, _EXAGERACION.get(estado, 0.) * intensidad)

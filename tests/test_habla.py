@@ -1,4 +1,5 @@
 import copy
+import json
 import math
 import os
 import struct
@@ -89,6 +90,21 @@ class PruebasEnvolvente(Base):
 
 
 class PruebasMotor(Base):
+    def test_chatterbox_recibe_exageracion_y_pausa_sin_pitch_artificial(self):
+        from rem.expresion import Pauta
+
+        self.cfg.update(proveedor="chatterbox", exageracion=.5)
+        motor = MotorChatterbox(self.cfg, self.raiz)
+        motor.proc = mock.Mock()
+        motor.proc.poll.return_value = None
+        motor._msgs.put({"tipo": "audio", "id": 1, "ruta": "respuesta.wav"})
+        motor.generar("Me alegra.", Pauta("alegria", .5, .4, .1, 45, .08))
+        datos = json.loads(motor.proc.stdin.write.call_args.args[0])
+        self.assertAlmostEqual(datos["exageracion"], .58)
+        self.assertEqual(datos["pausa_ms"], 45)
+        self.assertNotIn("pitch", datos)
+        self.assertNotIn("velocidad", datos)
+
     def test_selecciona_kokoro_sin_necesitar_el_clon_de_chatterbox(self):
         python = self.raiz / "python-kokoro"
         python.touch()
