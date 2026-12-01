@@ -1,0 +1,16 @@
+# RemIA · Semantic Memory Engine
+
+## Integración
+
+`main` sigue en `7acc8ae`. Es ancestro de Asistente de escritorio (`c58c769`) y Voz natural (`916b3c1`). La simulación de avance en `main` rechaza la sobrescritura de `DESKTOP_ASSISTANT.md`, aunque su blob coincide con el de la rama. Se verificó una copia externa con SHA-256 `2cae6aaf3a074444ec5e4309f89ee9ee1a0042086839817b896b7f48a4b44bb5`. El worktree de memoria arranca en `916b3c1` e incorpora los cambios locales de naturalidad y su documentación mediante un parche validado. La configuración, los WAV, el bytecode local y las bases personales siguen en su ubicación.
+
+## 1. Embeddings locales
+
+| Modelo | Vector | CPU y elección |
+| --- | ---: | --- |
+| [multilingual MiniLM L12 v2](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/tree/main/onnx) | 384 | Modelo multilingüe de similitud con ONNX UINT8 AVX2 de 118 MB. Seleccionado para el PC objetivo. |
+| [multilingual E5 small](https://huggingface.co/intfloat/multilingual-e5-small) | 384 | Entrenado para recuperación con prefijos específicos. Su [exportación INT8 oficial](https://huggingface.co/intfloat/multilingual-e5-small/tree/main/onnx) usa AVX512 VNNI. |
+
+El proveedor MiniLM recibe texto mediante JSON por stdin. ONNX usa únicamente CPU con un hilo de inferencia. Las dependencias se cargan en un intérprete separado porque ONNX Runtime 1.32 no ofrece rueda de Windows para Python 3.15. SQLite conserva un vector normalizado por recuerdo y modelo. El índice es derivado y se invalida al cambiar o borrar la fuente. La indexación reconstruye los vectores en lotes de fondo.
+
+Para activar MiniLM, prepara un Python 3.11–3.14 con `onnxruntime`, `numpy` y `tokenizers`. Guarda `tokenizer.json` y `onnx/model_quint8_avx2.onnx` del repositorio oficial juntos en un directorio local. En el bloque `memoria` de la configuración, apunta `embeddings_python` al intérprete y `embeddings_modelo` al directorio. La aplicación no descarga archivos en ejecución. La recuperación léxica sigue disponible mientras falten pesos o se genere el índice.

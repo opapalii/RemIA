@@ -414,7 +414,12 @@ def _cmd_programar(linea, cerebro, registro):
 
 
 def _abrir_memoria(cfg):
-    return SQLiteMemoryService(cfgmod.ruta_memoria(cfg, cfgmod.DIR_DATOS))
+    from .embeddings import MiniLM
+
+    opciones = cfg["memoria"]
+    python, ruta = opciones.get("embeddings_python"), opciones.get("embeddings_modelo")
+    proveedor = MiniLM(python, ruta) if python and ruta else None
+    return SQLiteMemoryService(cfgmod.ruta_memoria(cfg, cfgmod.DIR_DATOS), embeddings=proveedor)
 
 
 def _cmd_memoria(arg, cerebro, cfg):

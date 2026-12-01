@@ -6,13 +6,16 @@ solo persiste datos que el llamador proporciona explícitamente.
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
+from array import array
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock, Thread
 import hashlib
 import json
 import re
 import sqlite3
 from typing import List, Optional, Sequence
+
+from .embeddings import EmbeddingError, normalizar_vector
 
 
 class MemoriaError(Exception):
@@ -155,8 +158,12 @@ def _serializar(operacion):
 class SQLiteMemoryService:
     """Servicio de memoria local, explícito y persistente."""
 
-    def __init__(self, ruta: str) -> None:
+    def __init__(self, ruta: str, *, embeddings=None) -> None:
         self._lock = RLock()
+        self.embeddings = embeddings
+        self._pendientes = Event()
+        self._parar_indice = Event()
+        self.error_indice = ""
         self.ruta = str(Path(ruta)) if ruta != ":memory:" else ruta
         self._conexion: Optional[sqlite3.Connection] = None
         try:
@@ -175,6 +182,9 @@ class SQLiteMemoryService:
             raise MemoriaBaseDatosError(
                 f"No se pudo inicializar la base de memoria: {error}"
             ) from error
+        if embeddings is not None:
+            self._pendientes.set()
+            Thread(target=self._indexar, name="RemIA memoria", daemon=True).start()
 
     def _conexion_activa(self) -> sqlite3.Connection:
         if self._conexion is None:
@@ -222,6 +232,15 @@ class SQLiteMemoryService:
                 state TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS memory_embeddings (
+                memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                model TEXT NOT NULL,
+                vector BLOB NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS invalidate_memory_embedding
+                AFTER UPDATE OF value ON memories WHEN NEW.value != OLD.value
+                BEGIN DELETE FROM memory_embeddings WHERE memory_id = OLD.id; END;
+
             CREATE INDEX IF NOT EXISTS idx_memories_kind_active
                 ON memories(kind, active);
             CREATE INDEX IF NOT EXISTS idx_memories_category
@@ -235,6 +254,50 @@ class SQLiteMemoryService:
             """
         )
         conexion.commit()
+
+    def _indexar(self):
+        proveedor = self.embeddings
+        while not self._parar_indice.is_set():
+            self._pendientes.wait()
+            self._pendientes.clear()
+            codifico = False
+            try:
+                while not self._parar_indice.is_set():
+                    with self._lock:
+                        filas = self._conexion_activa().execute(
+                            """SELECT m.id, m.value FROM memories m
+                               LEFT JOIN memory_embeddings e ON e.memory_id = m.id AND e.model = ?
+                               WHERE m.active = 1 AND e.memory_id IS NULL ORDER BY m.id LIMIT 8""",
+                            (proveedor.modelo,),
+                        ).fetchall()
+                    if not filas:
+                        if not codifico:
+                            proveedor.codificar(["Preparación local"])
+                        self.error_indice = ""
+                        break
+                    vectores = proveedor.codificar([fila["value"] for fila in filas])
+                    if len(vectores) != len(filas):
+                        raise EmbeddingError("El lote de embeddings está incompleto.")
+                    datos = [
+                        (f["id"], proveedor.modelo, array("f", normalizar_vector(v, proveedor.dimension)).tobytes(),
+                         f["id"], f["value"])
+                        for f, v in zip(filas, vectores)
+                    ]
+                    with self._lock:
+                        if self._parar_indice.is_set():
+                            break
+                        conexion = self._conexion_activa()
+                        with conexion:
+                            conexion.executemany(
+                                """INSERT OR REPLACE INTO memory_embeddings
+                                   SELECT ?, ?, ? WHERE EXISTS (
+                                       SELECT 1 FROM memories WHERE id = ? AND value = ? AND active = 1
+                                   )""",
+                                datos,
+                            )
+                    codifico = True
+            except (EmbeddingError, MemoriaCerradaError, sqlite3.Error) as error:
+                self.error_indice = str(error)
 
     @_serializar
     def estado_personaje(self):
@@ -342,6 +405,7 @@ class SQLiteMemoryService:
                 "SELECT id FROM memories WHERE kind = ? AND key = ?", (tipo, datos[0])
             ).fetchone()["id"])
             conexion.commit()
+            self._pendientes.set()
             return identificador
         except sqlite3.Error as error:
             conexion.rollback()
@@ -482,6 +546,7 @@ class SQLiteMemoryService:
                 parametros,
             )
             conexion.commit()
+            self._pendientes.set()
             return cursor.rowcount == 1
         except sqlite3.Error as error:
             conexion.rollback()
@@ -625,6 +690,10 @@ class SQLiteMemoryService:
 
     @_serializar
     def close(self) -> None:
+        self._parar_indice.set()
+        self._pendientes.set()
+        if self.embeddings is not None:
+            self.embeddings.close()
         if self._conexion is not None:
             try:
                 self._conexion.close()

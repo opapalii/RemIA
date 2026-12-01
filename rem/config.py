@@ -76,6 +76,8 @@ PREDETERMINADA = {
         "activada": False,
         "ruta": "memoria.sqlite3",
         "max_recuerdos_prompt": 5,
+        "embeddings_python": "",
+        "embeddings_modelo": "",
         "recuperar_contexto": True,
     },
     "herramientas": {
