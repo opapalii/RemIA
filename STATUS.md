@@ -1,5 +1,13 @@
 # Estado de RemIA · 1 de diciembre de 2026
 
+## Integración RemIA 2.0
+
+La rama `codex/remia-2.0` conserva la secuencia de commits hasta `564713d` e incorpora la documentación de instalación. Se generó el ZIP desde un árbol limpio, se instaló en una carpeta vacía con un Escritorio aislado y se verificó el arranque de QML y la presencia de los módulos de personaje, escritorio, voz, memoria y visión.
+
+La regresión con una descarga independiente de Python 3.15.2, Qt 6.12.0 y WebEngine ejecutó **546 pruebas en 118,01 s**, con **535 aprobadas y 11 omitidas**. WebEngine volvió a emitir avisos de contexto gráfico al ejecutar sin pantalla. Los ensayos físicos pendientes se indican en las secciones de voz, memoria y visión.
+
+El árbol para distribución excluye el WAV y cuatro archivos de bytecode heredados. `datos/` y los entornos locales quedan fuera de Git. Se revisó el historial que se incorporará a `main` y los tres bancos temporales de visión señalados por Bitdefender quedaron fuera del historial y del instalador. Se consultó el estado del servicio y se contrastaron los nombres con los scripts generados para las pruebas. Los registros accesibles no permitieron confirmar la clasificación de las tres alertas. [Instalación y funcionalidades](README.md)
+
 ## Vision & Screen Awareness Engine
 
 La rama `codex/vision-engine` parte de `7a0aace`. El centro y la mascota comparten el panel **Visión** para analizar una ventana, un monitor, una región o hasta dos imágenes y para iniciar sesiones revocables de cinco minutos. Los permisos de captura y de envío de píxeles al modelo local empiezan desactivados. Windows OCR procesa texto y cajas en memoria. El turno visual se ejecuta sin herramientas, rutinas ni memoria semántica.
