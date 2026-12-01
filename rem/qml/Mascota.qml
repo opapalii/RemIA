@@ -107,4 +107,23 @@ Window {
                 mascota.control.redimensionar(evento.angleDelta.y > 0 ? 1 : -1)
         }
     }
+
+    Rectangle {
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 6
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: indicador.implicitWidth + 18
+        height: 28
+        radius: 9
+        color: "#292146"
+        visible: indicador.text.length > 0
+        Text {
+            id: indicador
+            anchors.centerIn: parent
+            text: mascota.rem.estadoMicrofono
+            color: "white"
+            font.pixelSize: 12
+        }
+        TapHandler { onTapped: mascota.rem.silenciarMicrofono() }
+    }
 }

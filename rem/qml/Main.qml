@@ -16,7 +16,7 @@ ApplicationWindow {
     onEscenaVisibleChanged: if (rem) rem.mostrarEscena(escenaVisible)
     readonly property int margen: amplia ? 24 : 16
 
-    title: "RemIA"
+    title: rem.estadoMicrofono.length ? "RemIA · " + rem.estadoMicrofono : "RemIA"
     width: 1280
     height: 800
     minimumWidth: 680
@@ -523,19 +523,19 @@ ApplicationWindow {
                         CommandButton {
                             objectName: "hablar"
                             implicitHeight: 36
-                            text: rem.fase === "escuchando" ? "Escuchando" : "Hablar"
+                            text: rem.microfonoActivo || rem.manosLibres ? "Silenciar micrófono" : "Hablar"
                             glyph: "microfono"
                             fondo: Theme.hielo
                             resaltado: "#f8d6ed"
                             tintaIcono: marcado ? "#893d70" : "#386782"
-                            marcado: rem.fase === "escuchando"
-                            enabled: !rem.confirmacion.length && rem.fase !== "cancelando"
-                            onClicked: rem.escuchar()
+                            marcado: rem.microfonoActivo
+                            enabled: marcado || rem.manosLibres || (!rem.confirmacion.length && rem.fase !== "cancelando")
+                            onClicked: if (marcado || rem.manosLibres) rem.silenciarMicrofono(); else rem.escuchar()
                         }
                         CommandButton {
                             objectName: "manosLibres"
                             implicitHeight: 36
-                            text: "Manos libres"
+                            text: "Escucha continua"
                             glyph: "ondas"
                             marcado: rem.manosLibres
                             fondo: "#f6f1fe"
@@ -543,7 +543,7 @@ ApplicationWindow {
                             Accessible.checkable: true
                             Accessible.checked: rem.manosLibres
                             onClicked: rem.cambiar_manos(!rem.manosLibres)
-                            Accessible.description: rem.manosLibres ? "Activado" : "Desactivado"
+                            Accessible.description: rem.manosLibres ? rem.estadoMicrofono : "Desactivada"
                         }
                         Item { Layout.fillWidth: true }
                         Wave {

@@ -20,6 +20,17 @@ BLOQUE_S = 0.1
 BLOQUE_BYTES = int(TASA * BLOQUE_S) * 2       # 16 bits = 2 bytes por muestra
 
 
+def _encolar(cola, bloque):
+    try:
+        cola.put_nowait(bloque)
+    except queue.Full:
+        try:
+            cola.get_nowait()
+        except queue.Empty:
+            pass
+        cola.put_nowait(bloque)
+
+
 def _muestras(pcm):
     a = array.array("h")
     a.frombytes(pcm[:len(pcm) // 2 * 2])
@@ -88,7 +99,7 @@ class Detector:
         self.n_frase_larga = math.ceil(3 / bloque_s)
         self.fin_adaptativo = fin_adaptativo
         self._pausa_interna = 0
-        self.max_espera = int(espera_voz_s / bloque_s)
+        self.max_espera = int(espera_voz_s / bloque_s) if espera_voz_s is not None else None
         self.max_bloques = int(max_s / bloque_s)
         self.n_calib = max(1, round(calibracion_s / bloque_s))
         self.calib, self.estado, self.n = [], "calibrando", 0
@@ -109,7 +120,7 @@ class Detector:
             self._altos = self._altos + 1 if nivel > self.umbral else 0
             if self._altos >= 2:
                 self.estado, self.inicio, self.ultimo_voz = "hablando", self.n - self._altos, self.n
-            elif self.n > self.max_espera:
+            elif self.max_espera is not None and self.n > self.max_espera:
                 self.estado = "sin_voz"
         elif self.estado == "hablando":
             if nivel >= self.umbral * 0.7:
@@ -215,7 +226,7 @@ class GrabadoraSD:
                 s = self.sd.RawInputStream(
                     samplerate=tasa, channels=canales, dtype="int16", device=dispositivo,
                     blocksize=int(tasa * BLOQUE_S),
-                    callback=lambda datos, n, t, estado: cola.put(bytes(datos)))
+                    callback=lambda datos, n, t, estado: _encolar(cola, bytes(datos)))
                 return s, tasa, canales
             except Exception as e:  # noqa: BLE001
                 ultimo = e
@@ -223,7 +234,7 @@ class GrabadoraSD:
 
     def grabar(self, cfg, cancelacion=None, al_estado=None, filtro=None):
         dispositivo = _dispositivo_sd(self.sd, cfg.get("microfono", self.dispositivo))
-        cola = queue.Queue()
+        cola = queue.Queue(maxsize=3)
         stream, tasa, canales = self._abrir(cola, dispositivo)
         try:
             stream.start()
@@ -272,15 +283,15 @@ class GrabadoraProceso:
                                  stderr=subprocess.PIPE)
         except OSError as e:
             raise ErrorVoz(f"No he podido abrir el micrófono con {self.nombre}: {e}") from e
-        cola = queue.Queue()
+        cola = queue.Queue(maxsize=3)
 
         def lector():
             while True:
                 datos = p.stdout.read(BLOQUE_BYTES)
                 if not datos:
-                    cola.put(None)
+                    _encolar(cola, None)
                     return
-                cola.put(datos)
+                _encolar(cola, datos)
         threading.Thread(target=lector, daemon=True).start()
 
         def leer():

@@ -137,6 +137,8 @@ PREDETERMINADA = {
         "silencio_s": 1.0,      # pausa máxima para dar la frase por terminada
         "fin_adaptativo": True,
         "atenuar_ruido": False, # atenúa los bloques bajos; desactivado por defecto
+        "palabra_activacion": "Rem",
+        "conversacion_manos_libres": True,
         "espera_voz_s": 8.0,    # máximo esperando a que empieces a hablar
         "max_s": 20.0,          # duración máxima de una frase
         "whisper": {

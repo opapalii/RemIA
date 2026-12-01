@@ -314,6 +314,7 @@ class PruebasGrafica(unittest.TestCase):
         v.ocupada = True
         turno = v.cancelacion = self.grafica.Cancelacion()
         captura = v._micro = self.grafica.Cancelacion()
+        v._micro_manual = True
         v.hablante.esperando.return_value = True
         v._evento_micro(captura, 'hablando', None)
         self.assertTrue(turno.cancelada)
@@ -325,6 +326,30 @@ class PruebasGrafica(unittest.TestCase):
             v.terminar()
             iniciar.assert_called_once_with('otra pregunta')
         self.assertNotIn('fragmento obsoleto', str(v.chat.filas))
+
+    def test_silenciar_microfono_y_confirmacion_impiden_enviar_pcm_transcrito(self):
+        from rem.voz.servicio import Escucha
+
+        v = self.ventana
+        self.assertFalse(v.manosLibres)
+        v.manos = True
+        captura = v._micro = self.grafica.Cancelacion()
+        with mock.patch.object(v, 'iniciar_turno') as iniciar:
+            v._evento_micro(captura, 'fin', Escucha('conversación de fondo'))
+            iniciar.assert_not_called()
+            captura = v._micro = self.grafica.Cancelacion()
+            v._evento_micro(captura, 'fin', Escucha('Rem, dime la hora'))
+            iniciar.assert_called_once_with('dime la hora')
+            captura = v._micro = self.grafica.Cancelacion()
+            v._confirmacion = '¿Cerrar una ventana?'
+            v._evento_micro(captura, 'fin', Escucha('Sí'))
+            iniciar.assert_called_once()
+            self.assertTrue(v.confirmacion)
+            captura = v._micro = self.grafica.Cancelacion()
+            v.silenciarMicrofono()
+            self.assertTrue(captura.cancelada)
+            self.assertFalse(v.microfonoActivo)
+            self.assertFalse(v.manosLibres)
 
     def test_avatar_guarda_y_permite_desactivarlo(self):
         plan = {'modelo': {'url': 'file:///Rem.model3.json'}, 'scripts': []}

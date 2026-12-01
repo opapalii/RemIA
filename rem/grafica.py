@@ -39,6 +39,7 @@ from .texto import limpiar_consulta, normalizar, sin_acentos
 from .rendimiento import Rendimiento
 from .visual import Conversacion, Envolvente
 from .vision import capturar, host_local, solicitud
+from .voz.activacion import Activacion, nombre_valido
 from .voz.servicio import Voz
 
 
@@ -135,8 +136,9 @@ class Ventana(QObject):
         self.cancelacion = None
         self.ocupada = self.manos = self.cerrando = False
         self._micro = None
-        self._micro_manual = False
+        self._micro_manual = self._micro_procesando = False
         self._voz_pendiente = ''
+        self._activacion = Activacion(self.cfg['voz'])
         self._turno_audio = None
         self._primer_audio = False
         self._estado, self._fase = 'Lista para conversar', 'lista'
@@ -214,6 +216,16 @@ class Ventana(QObject):
     @Property(bool, notify=estadoCambiado)
     def manosLibres(self):
         return self.manos
+
+    @Property(bool, notify=estadoCambiado)
+    def microfonoActivo(self):
+        return bool(self._micro and not self._micro.cancelada)
+
+    @Property(str, notify=estadoCambiado)
+    def estadoMicrofono(self):
+        if self.microfonoActivo:
+            return 'Procesando voz' if self._micro_procesando else 'Micrófono activo'
+        return 'Micrófono en pausa' if self.manos else ''
 
     @Property(str, notify=conexionCambiada)
     def conexion(self):
@@ -801,6 +813,8 @@ class Ventana(QObject):
         if tipo == 'inicio' and self._fase != 'cancelando':
             self.mostrar_estado('Reproduciendo…', 'hablando')
         elif evento.get('tipo') == 'fin' and self._fase == 'hablando':
+            if self.manos and self._activacion.abierta:
+                self._activacion.renovar()
             if self.ocupada:
                 self.mostrar_estado('Preparando respuesta…', 'pensando')
             elif self.manos and self._micro is not None:
@@ -1169,9 +1183,13 @@ class Ventana(QObject):
                 self.estadoCambiado.emit()
             return
         cancelacion = self._micro = Cancelacion()
+        self._micro_procesando = False
         self._micro_manual = manual
         if not self.ocupada and not self.hablante.esperando():
             self.mostrar_estado('Escuchando…', 'escuchando')
+        else:
+            self.estadoCambiado.emit()
+        sostenida = self.manos and not manual
 
         def progreso(estado):
             if estado in ('hablando', 'procesando') and not cancelacion.cancelada:
@@ -1179,7 +1197,8 @@ class Ventana(QObject):
 
         def trabajo():
             try:
-                resultado = self.voz.escuchar(cancelacion, progreso, filtro=self.hablante.eco.coincide)
+                resultado = self.voz.escuchar(cancelacion, progreso, filtro=self.hablante.eco.coincide,
+                                              sostenida=sostenida)
                 self.s.micro.emit(cancelacion, 'fin', resultado)
             except Exception as e:
                 self.s.micro.emit(cancelacion, 'error', 'Error de micrófono: ' + str(e))
@@ -1191,33 +1210,53 @@ class Ventana(QObject):
         self._voz_pendiente = ''
         if self._micro:
             self._micro.cancelar()
+        self.estadoCambiado.emit()
+
+    @Slot()
+    def silenciarMicrofono(self):
+        self.cambiar_manos(False)
+
+    def _interrumpir(self):
+        if self.cancelacion and not self.cancelacion.cancelada:
+            self.cancelacion.cancelar()
+        if self.hablante.esperando():
+            self._turno_audio = None
+            self.hablante.silenciar()
 
     @Slot(object, str, object)
     def _evento_micro(self, token, estado, datos):
         if token is not self._micro:
             return
+        manual = self._micro_manual
         if estado in ('fin', 'error'):
             self._micro = None
             self._micro_manual = False
+            self.estadoCambiado.emit()
         if token.cancelada or self.confirmacion or self._captura:
             if estado in ('fin', 'error') and self.manos:
                 self.espera_voz.start()
             return
         if estado == 'hablando':
-            if self.cancelacion:
-                self.cancelacion.cancelar()
-            if self.hablante.esperando():
-                self._turno_audio = None
-                self.hablante.silenciar()
-            self.mostrar_estado('Escuchando…', 'escuchando')
+            if manual or self._activacion.abierta:
+                self._interrumpir()
+                self.mostrar_estado('Escuchando…', 'escuchando')
         elif estado == 'procesando':
-            self.mostrar_estado('Procesando audio…', 'pensando')
+            self._micro_procesando = True
+            if not self.ocupada and not self.hablante.esperando():
+                self.mostrar_estado('Procesando audio…', 'pensando')
+            else:
+                self.estadoCambiado.emit()
         elif estado == 'error':
             self.fallo_escucha(datos)
         else:
             if datos and datos.reconocimiento_s > 0:
                 self._rendimiento.latencia('stt', datos.reconocimiento_s)
-            self.recibir_voz(datos.texto if datos else '')
+            texto = datos.texto if datos else None
+            if texto and self.manos:
+                texto = self._activacion.filtrar(texto, manual=manual)
+            if texto:
+                self._interrumpir()
+            self.recibir_voz(texto)
 
     def fallo_escucha(self, error):
         self.manos = False
@@ -1235,7 +1274,10 @@ class Ventana(QObject):
                 self.iniciar_turno(texto)
         else:
             if not self.ocupada and not self.hablante.esperando():
-                self.mostrar_estado('Lista para conversar')
+                if self.manos:
+                    self.mostrar_estado('Escuchando…', 'escuchando')
+                else:
+                    self.mostrar_estado('Lista para conversar')
             if self.manos or self.hablante.esperando():
                 self.espera_voz.start()
 
@@ -1244,6 +1286,8 @@ class Ventana(QObject):
         if activo and (not self.voz.lista or not hasattr(self.voz.reconocedor, 'transcribir_pcm')):
             self.mostrar_estado('Micrófono o reconocimiento no disponible', 'aviso')
             return
+        if activo != self.manos:
+            self._activacion.cerrar()
         self.manos = activo
         self.estadoCambiado.emit()
         if activo and self.hablante.estado == 'apagada':
@@ -1251,6 +1295,7 @@ class Ventana(QObject):
         if activo:
             self._abrir_micro()
         else:
+            self._activacion.cerrar()
             self._silenciar_micro()
             if not self.ocupada and not self.hablante.esperando():
                 self.mostrar_estado('Micrófono silenciado')
@@ -1260,6 +1305,7 @@ class Ventana(QObject):
         self.descartarPropuesta()
         self._turno_audio = None
         self.manos = False
+        self._activacion.cerrar()
         self._silenciar_micro()
         self.espera_voz.stop()
         if self.cancelacion:
@@ -1294,16 +1340,26 @@ class Ventana(QObject):
             dispositivos.append({'nombre': f'Dispositivo {microfono} (no disponible)', 'id': microfono})
         return dict(salida=salida.get('activada', False), motor=salida.get('proveedor', 'kokoro'),
                     tono=salida['kokoro_pitch'], velocidad=salida['kokoro_velocidad'],
+                    palabra_activacion=self.cfg['voz']['palabra_activacion'],
+                    conversacion_manos_libres=self.cfg['voz']['conversacion_manos_libres'],
                     microfono=microfono, dispositivos=dispositivos, memoria=self.cerebro.memoria is not None)
 
     @Slot(bool, str, float, float, str, bool, result=str)
     @Slot(bool, str, float, float, str, bool, 'QVariantMap', result=str)
-    def guardar(self, salida, motor, tono, velocidad, microfono, memoria, expresion=None):
+    @Slot(bool, str, float, float, str, bool, 'QVariantMap', str, bool, result=str)
+    def guardar(self, salida, motor, tono, velocidad, microfono, memoria, expresion=None,
+                palabra_activacion=None, conversacion_manos_libres=True):
         if self.enTurno or self.hablante.esperando() or self.manos:
             return 'Detén la voz o espera a que termine el turno.'
         anterior = self.cerebro.memoria
         nueva = anterior
         nueva_cfg = copy.deepcopy(self.cfg)
+        if palabra_activacion is not None:
+            palabra_activacion = ' '.join(palabra_activacion.split())
+            if not nombre_valido(palabra_activacion):
+                return 'Elige una palabra o frase de activación de hasta tres palabras.'
+            nueva_cfg['voz'].update(palabra_activacion=palabra_activacion,
+                                    conversacion_manos_libres=conversacion_manos_libres)
         if expresion is not None:
             if (type(expresion.get('activada')) is not bool
                     or any(type(expresion.get(k)) is not int or not 0 <= expresion[k] <= 100

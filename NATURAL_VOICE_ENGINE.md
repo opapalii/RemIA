@@ -26,6 +26,14 @@ En el centro y la mascota, la escucha autorizada puede coexistir con la generaci
 
 Al detectar voz, QML cancela el turno de Ollama si sigue activo, invalida la cola del TTS y para el reproductor. El reproductor comprueba la cancelación en el mismo bloqueo que su arranque. La síntesis del fragmento en curso puede terminar en el trabajador residente. Si pertenece a una época anterior, el WAV se elimina. El siguiente turno espera el cierre del previo y un texto transcrito. Las confirmaciones de escritorio suspenden la captura y conservan la decisión explícita de la interfaz.
 
+## Fase 3
+
+Enciende **Escucha continua** desde el centro o **Manos libres** desde la mascota. El modo arranca apagado en cada sesión. Di «Rem, dime la hora» o «Rem» y luego la frase en los siguientes diez segundos. En **Ajustes → Memoria local**, junto al selector de micrófono, se puede cambiar la llamada o desactivar las conversaciones sin repetirla. Con esa opción activa, la conversación permanece abierta durante 45 segundos, que se renuevan al conversar. El dictado manual sigue disponible.
+
+El VAD deja el dispositivo abierto mientras espera. Faster-whisper solo recibe fragmentos con actividad vocal. La palabra se comprueba como prefijo en la transcripción local y la conversación de fondo queda fuera del chat. Mientras se espera la palabra, la voz solo interrumpe al confirmar la activación en la transcripción. Durante una conversación abierta o el dictado manual, se interrumpe desde el VAD.
+
+El título del centro, la mascota y su bandeja muestran el estado del micrófono. **Silenciar micrófono** invalida el turno de captura y cualquier transcripción pendiente. Una confirmación sensible pone en pausa la escucha, que se reanuda si el modo sigue activo. El diálogo o botón explícito sigue autorizando la acción. El modo usa únicamente PCM en RAM.
+
 ## Mediciones
 
 Se reutilizó el banco de latencia de escritorio con «Hola» y «Cuéntame un chiste», semillas 41, 73 y 123, conversación nueva por turno y la misma copia de configuración. Ollama sirvió el 4B en localhost y Kokoro sintetizó en CPU. Ambos estaban residentes y cada versión ejecutó seis turnos. El banco simuló la duración de la reproducción. El reloj comienza al enviar el texto a `Cerebro`, después de la captura y la transcripción.

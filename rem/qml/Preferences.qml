@@ -27,6 +27,8 @@ Drawer {
         salida.checked = valores.salida
         motor.currentIndex = Math.max(0, motor.indexOfValue(valores.motor))
         microfono.currentIndex = Math.max(0, microfono.indexOfValue(valores.microfono))
+        palabraActivacion.text = valores.palabra_activacion
+        conversacionManos.checked = valores.conversacion_manos_libres
         tono.value = Math.round(valores.tono * 100)
         velocidad.value = Math.round(valores.velocidad * 100)
         memoria.checked = valores.memoria
@@ -423,6 +425,18 @@ Drawer {
                         valueRole: "id"
                         Accessible.name: "Micrófono"
                     }
+                    Encabezado { text: "Palabra de activación" }
+                    TextField {
+                        id: palabraActivacion
+                        Layout.fillWidth: true
+                        maximumLength: 40
+                        Accessible.name: "Palabra de activación"
+                    }
+                    RowLayout {
+                        Encabezado { text: "Continuar sin repetir la palabra" }
+                        Interruptor { id: conversacionManos; Accessible.name: "Continuar sin repetir la palabra" }
+                    }
+                    Ayuda { text: "Se aplica al encender la escucha continua." }
                     CommandButton {
                         Layout.fillWidth: true
                         text: "Rendimiento y diagnóstico"
@@ -639,7 +653,8 @@ Drawer {
                                                velocidad.value / 100, microfono.currentValue, memoria.checked,
                                                { activada: expresionActiva.checked, intensidad: intensidadExpresion.value,
                                                  pitch: pitchExpresion.value, velocidad: velocidadExpresion.value,
-                                                 pausas: pausasExpresion.value })
+                                                 pausas: pausasExpresion.value },
+                                               palabraActivacion.text, conversacionManos.checked)
                 if (!ajustes.resultado.length)
                     ajustes.close()
             }

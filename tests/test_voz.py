@@ -18,6 +18,7 @@ from unittest import mock
 from rem import cli, config
 from rem.ollama import Cancelacion
 from rem.voz import ErrorVoz
+from rem.voz.activacion import Activacion
 from rem.voz.audio import (BLOQUE_BYTES, Detector, Grabacion, GrabadoraProceso, GrabadoraSD,
                            _bucle, a_16k_mono, elegir_grabadora, escribir_wav, rms)
 from rem.voz.servicio import Escucha, Voz
@@ -26,6 +27,24 @@ from rem.voz.whisper import ReconocedorWhisper, limpiar_transcripcion
 from rem.voz.faster import ReconocedorFaster
 
 CFG = {"silencio_s": 0.5, "espera_voz_s": 5, "max_s": 10, "umbral": 0}
+
+
+class PruebasActivacion(unittest.TestCase):
+    def test_prefijo_exacto_y_ventana_de_conversacion(self):
+        reloj = mock.Mock(return_value=100)
+        activar = Activacion({}, reloj)
+        self.assertIsNone(activar.filtrar("Le dije rem."))
+        self.assertIsNone(activar.filtrar("Remolino"))
+        self.assertEqual(activar.filtrar("¡Rém, ¿qué hora es?"), "¿qué hora es?")
+        self.assertEqual(activar.filtrar("¿Y en Roma?"), "¿Y en Roma?")
+        reloj.return_value = 146
+        self.assertIsNone(activar.filtrar("¿Y en Roma?"))
+
+    def test_palabra_sola_abre_un_turno_si_la_conversacion_esta_desactivada(self):
+        activar = Activacion({"palabra_activacion": "Hola Ada", "conversacion_manos_libres": False}, lambda: 10)
+        self.assertEqual(activar.filtrar("Hola, Ada."), "")
+        self.assertEqual(activar.filtrar("Dime la hora"), "Dime la hora")
+        self.assertIsNone(activar.filtrar("Otra pregunta"))
 
 
 def bloque(amp, tasa=16000, canales=1):

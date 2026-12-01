@@ -141,6 +141,7 @@ class Mascota(QObject):
         self._menu.addAction('Hablar', self.rem.escuchar)
         self._manos = self._menu.addAction('Manos libres', lambda: self.rem.cambiar_manos(not self.rem.manos))
         self._manos.setCheckable(True)
+        self._silenciar_micro = self._menu.addAction('Silenciar micrófono', self.rem.silenciarMicrofono)
         self._menu.addAction('Detener', self.rem.cancelar)
         self._menu.addSeparator()
         for clave, etiqueta in OPCIONES.items():
@@ -180,6 +181,7 @@ class Mascota(QObject):
         for (clave, valor), accion in self._selecciones.items():
             accion.setChecked(self.opciones[clave] == valor)
         self._manos.setChecked(self.rem.manos)
+        self._silenciar_micro.setEnabled(bool(self.rem.estadoMicrofono))
         self._paso.setChecked(self._atravesable)
         self._paso.setEnabled(self._tray is not None)
         self._ocultar.setText('Mostrar ahora' if self._oculta.isActive() else 'Ocultar cinco minutos')
@@ -289,6 +291,8 @@ class Mascota(QObject):
         self.ventana.setPosition(limitar(destino, self.ventana.size(), pantalla.availableGeometry()))
 
     def _estado_cambiado(self):
+        if self._tray is not None:
+            self._tray.setToolTip('RemIA · ' + (self.rem.estadoMicrofono or 'Mascota de escritorio'))
         if self.rem.enTurno or self.rem.hablando:
             self.comportamiento.actividad()
             self._detener_paseo()
