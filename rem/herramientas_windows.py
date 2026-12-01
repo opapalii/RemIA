@@ -126,10 +126,24 @@ def ventanas():
     return resultado
 
 
+def ventana_activa():
+    return _api(c.windll.user32, "GetForegroundWindow", w.HWND)()
+
+
 def cambiar_ventana(ventana, accion):
     if ventana not in ventanas():
         return False, False, "La ventana cambió durante la confirmación."
     user, hwnd = c.windll.user32, ventana["id"]
+    if accion == "cerrar":
+        pedir_cierre = _api(user, "PostMessageW", w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+        existe = _api(user, "IsWindow", w.BOOL, w.HWND)
+        if not pedir_cierre(hwnd, 0x0010, 0, 0):
+            return False, False, "Windows rechazó la petición de cierre."
+        for _ in range(25):
+            if not existe(hwnd):
+                return True, True, "La ventana se ha cerrado."
+            time.sleep(0.04)
+        return False, False, "La ventana sigue abierta. Puede que la aplicación pida guardar cambios."
     minimizar = _api(user, "IsIconic", w.BOOL, w.HWND)
     maximizar = _api(user, "IsZoomed", w.BOOL, w.HWND)
     mostrar = _api(user, "ShowWindowAsync", w.BOOL, w.HWND, c.c_int)
@@ -159,6 +173,67 @@ def multimedia(accion):
     evento = _api(c.windll.user32, "keybd_event", None, w.BYTE, w.BYTE, w.DWORD, w.WPARAM)
     evento(tecla, 0, 0, 0)
     evento(tecla, 0, 2, 0)
+
+
+_REPRODUCCION = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$m = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]
+$p = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType=WindowsRuntime]
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Length -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+} | Select-Object -First 1
+function Esperar($operacion, $tipo) {
+    $tarea = $asTask.MakeGenericMethod($tipo).Invoke($null, @($operacion))
+    if (!$tarea.Wait(1800)) { throw 'WinRT timeout' }
+    $tarea.Result
+}
+$sesion = (Esperar ($m::RequestAsync()) $m).GetCurrentSession()
+if (!$sesion) { @{ disponible = $false } | ConvertTo-Json -Compress; exit }
+function Estado {
+    $datos = Esperar ($sesion.TryGetMediaPropertiesAsync()) $p
+    @{ titulo = $datos.Title; artista = $datos.Artist; album = $datos.AlbumTitle;
+       estado = $sesion.GetPlaybackInfo().PlaybackStatus.ToString() }
+}
+$antes = Estado
+$despues = $antes
+$verificado = $accion -eq 'consultar'
+if ($accion -ne 'consultar') {
+    $solicitud = switch ($accion) {
+        'reproducir' { $sesion.TryPlayAsync() }
+        'pausar' { $sesion.TryPauseAsync() }
+        'siguiente' { $sesion.TrySkipNextAsync() }
+        'anterior' { $sesion.TrySkipPreviousAsync() }
+    }
+    if (Esperar $solicitud ([bool])) {
+        for ($i = 0; $i -lt 6; $i++) {
+            $despues = Estado
+            $verificado = switch ($accion) {
+                'reproducir' { $despues.estado -eq 'Playing' }
+                'pausar' { $despues.estado -eq 'Paused' }
+                default {
+                    $despues.titulo -and ($antes.titulo -ne $despues.titulo -or
+                        $antes.artista -ne $despues.artista -or $antes.album -ne $despues.album)
+                }
+            }
+            if ($verificado) { break }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+$despues.disponible = $true
+$despues.verificado = [bool]$verificado
+$despues | ConvertTo-Json -Compress
+"""
+
+
+def reproduccion(accion):
+    inicio = {k: "$accion = '" + k + "'\n" for k in ("consultar", "reproducir", "pausar", "siguiente", "anterior")}
+    exe = _sistema() / "WindowsPowerShell/v1.0/powershell.exe"
+    return json.loads(_proceso([str(exe), "-NoProfile", "-NonInteractive", "-Command",
+                                inicio[accion] + _REPRODUCCION], 7))
 
 
 def _guid(valor):
